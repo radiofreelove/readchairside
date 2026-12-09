@@ -1,0 +1,15 @@
+[package]
+name = "chairside-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "Synchronous Rust client core for the native SwiftUI Chairside iOS/iPadOS reader."
+
+[dependencies]
+chairside-types = { workspace = true }
+chairside-validator = { workspace = true }
+
+[lints]
+workspace = true

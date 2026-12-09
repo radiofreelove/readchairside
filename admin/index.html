@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self' https://*.supabase.co; base-uri 'none'; form-action 'self'; object-src 'none';">
+<meta name="referrer" content="no-referrer">
+<meta name="chairside-supabase-url" content="">
+<meta name="chairside-supabase-anon-key" content="">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Chairside Editor">
+<meta name="theme-color" content="#1A1715">
+<title>The Editor · Chairside clinical review workbench</title>
+<link rel="stylesheet" href="/admin/styles.css">
+</head>
+<body>
+<header class="top">
+  <div class="top-row">
+    <div>
+      <h1 class="wordmark">The Editor</h1>
+      <p class="sub">Chairside clinical review workbench. Verify endpoints, plain-English acronyms, and absolute metrics before publishing.</p>
+    </div>
+    <div class="session-controls" id="session-controls" hidden>
+      <span class="session-email" id="session-email"></span>
+      <span class="aal-pill" id="session-aal-pill" hidden>AAL2</span>
+      <button type="button" id="btn-signout" class="secondary-btn">Sign out</button>
+    </div>
+  </div>
+
+  <div class="demo-banner" id="demo-banner" role="status" hidden>
+    DEMO MODE - NO CHANGES SAVED
+  </div>
+
+  <div class="status-strip">
+    <p class="mode" id="mode-line">Connecting to Chairside...</p>
+    <p class="quota" id="quota-line" hidden></p>
+  </div>
+
+  <nav class="tabs" id="workbench-tabs" role="tablist" aria-label="Editorial views" hidden>
+    <button type="button" role="tab" id="tab-pending_review" data-tab="pending_review" aria-selected="true" class="tab is-active">Pending Review</button>
+    <button type="button" role="tab" id="tab-quarantined_auto" data-tab="quarantined_auto" aria-selected="false" class="tab">Quarantined (Auto)</button>
+    <button type="button" role="tab" id="tab-retraction_flagged" data-tab="retraction_flagged" aria-selected="false" class="tab">Retraction Flagged</button>
+    <button type="button" role="tab" id="tab-published" data-tab="published" aria-selected="false" class="tab">Published</button>
+    <button type="button" role="tab" id="tab-sources_health" data-tab="sources_health" aria-selected="false" class="tab">Sources Health</button>
+  </nav>
+</header>
+
+<section class="auth-shell" id="auth-panel" aria-labelledby="auth-heading" hidden>
+  <div class="auth-card">
+    <h2 id="auth-heading">Editor sign-in required</h2>
+    <p class="auth-lead">Sign in with an allowlisted Chairside editor account. Multi-factor TOTP (aal2) is enforced for editorial decisions.</p>
+
+    <form id="login-form" novalidate>
+      <details class="config-drawer" id="supabase-config-drawer">
+        <summary>Supabase project connection (HTTPS)</summary>
+        <div class="field-group">
+          <label for="supabase-url">Supabase URL</label>
+          <input type="url" id="supabase-url" name="supabase_url" placeholder="https://your-project.supabase.co" autocomplete="url" autocorrect="off" autocapitalize="none" spellcheck="false" required>
+        </div>
+        <div class="field-group">
+          <label for="supabase-anon-key">Supabase anon key</label>
+          <input type="text" id="supabase-anon-key" name="supabase_anon_key" placeholder="eyJ..." autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" required>
+        </div>
+      </details>
+
+      <div class="field-group">
+        <label for="login-email">Editor email</label>
+        <input type="email" id="login-email" name="email" autocomplete="username" autocorrect="off" autocapitalize="none" spellcheck="false" enterkeyhint="next" required>
+      </div>
+
+      <div class="field-group">
+        <label for="login-password">Password</label>
+        <div class="password-row">
+          <input type="password" id="login-password" name="password" autocomplete="current-password" enterkeyhint="done">
+          <button type="button" id="toggle-password" class="secondary-btn" aria-pressed="false" aria-label="Show password">Show</button>
+        </div>
+      </div>
+
+      <div class="auth-actions">
+        <button type="submit" class="primary-btn" id="btn-password-signin">Sign in with password</button>
+        <button type="button" class="secondary-btn" id="btn-magic-link">Send email code / magic link</button>
+      </div>
+    </form>
+
+    <form id="email-otp-form" class="otp-box" novalidate>
+      <h3>Email OTP code (Cloudflare Access safe)</h3>
+      <p class="auth-lead">Paste the 6-digit sign-in code from your Supabase email right here without relying on URL hash redirects.</p>
+      <div class="field-group">
+        <label for="email-otp-code">6-digit email sign-in code</label>
+        <input type="text" id="email-otp-code" name="email_otp_code" inputmode="numeric" autocomplete="one-time-code" pattern="\d{6}" maxlength="6" placeholder="123456" enterkeyhint="done" required>
+      </div>
+      <div class="auth-actions">
+        <button type="submit" class="secondary-btn" id="btn-verify-email-otp">Verify email code</button>
+      </div>
+    </form>
+
+    <form id="mfa-enroll-form" hidden novalidate>
+      <h3>Set up two-factor authentication (TOTP)</h3>
+      <p class="auth-lead">Your editor account does not yet have a verified authenticator factor. Add this setup key to your authenticator app, then enter the 6-digit code.</p>
+      <div class="field-group">
+        <label for="mfa-enroll-secret">Authenticator manual setup key</label>
+        <div class="password-row">
+          <input type="text" id="mfa-enroll-secret" name="mfa_enroll_secret" readonly spellcheck="false">
+          <button type="button" id="btn-copy-totp-secret" class="secondary-btn">Copy key</button>
+        </div>
+      </div>
+      <div class="field-group">
+        <label for="mfa-enroll-uri">Provisioning URI (otpauth)</label>
+        <div class="password-row">
+          <input type="text" id="mfa-enroll-uri" name="mfa_enroll_uri" readonly spellcheck="false">
+          <button type="button" id="btn-copy-totp-uri" class="secondary-btn">Copy URI</button>
+        </div>
+      </div>
+      <div class="field-group">
+        <label for="mfa-enroll-code">6-digit authenticator code</label>
+        <input type="text" id="mfa-enroll-code" name="mfa_enroll_code" inputmode="numeric" autocomplete="one-time-code" pattern="\d{6}" maxlength="6" enterkeyhint="done" required>
+      </div>
+      <div class="auth-actions">
+        <button type="submit" class="primary-btn" id="btn-mfa-enroll-verify">Verify &amp; enable TOTP</button>
+        <button type="button" class="secondary-btn" id="btn-mfa-enroll-cancel">Sign out</button>
+      </div>
+    </form>
+
+    <form id="mfa-form" hidden novalidate>
+      <h3>Two-factor authentication (TOTP)</h3>
+      <p class="auth-lead">Enter the 6-digit verification code from your authenticator app to unlock editorial writes (aal2).</p>
+      <div class="field-group">
+        <label for="mfa-code">6-digit authenticator code</label>
+        <input type="text" id="mfa-code" name="mfa_code" inputmode="numeric" autocomplete="one-time-code" pattern="\d{6}" maxlength="6" enterkeyhint="done" required>
+      </div>
+      <div class="auth-actions">
+        <button type="submit" class="primary-btn" id="btn-mfa-verify">Verify code</button>
+        <button type="button" class="secondary-btn" id="btn-mfa-rechallenge">New challenge</button>
+        <button type="button" class="secondary-btn" id="btn-mfa-cancel">Cancel</button>
+      </div>
+    </form>
+
+    <p class="auth-status" id="auth-status" role="status" aria-live="polite"></p>
+  </div>
+</section>
+
+<div class="workbench-notice" id="workbench-notice" role="status" aria-live="assertive" hidden>
+  <span class="notice-text" id="workbench-notice-text"></span>
+  <button type="button" id="btn-dismiss-notice" class="notice-dismiss-btn" aria-label="Dismiss notification">Dismiss</button>
+</div>
+
+<div class="list-controls" id="list-controls" hidden>
+  <div class="subfilter-wrap" id="published-subfilter-wrap" hidden>
+    <label class="inline-label" for="archive-filter">Show status</label>
+    <select id="archive-filter" name="archive_filter">
+      <option value="published">Published (Live)</option>
+      <option value="archived">Archived</option>
+      <option value="rejected">Rejected (Human)</option>
+    </select>
+  </div>
+  <button type="button" id="btn-refresh" class="secondary-btn">Refresh</button>
+  <div class="pagination-controls" id="pagination-controls">
+    <button type="button" id="btn-prev-page" class="secondary-btn">Previous</button>
+    <span class="page-indicator" id="page-indicator">Page 1</span>
+    <button type="button" id="btn-next-page" class="secondary-btn">Next</button>
+  </div>
+</div>
+
+<div class="workbench-grid" id="workbench" hidden>
+  <main class="queue-column">
+    <section id="queue" aria-label="Candidate stories"></section>
+    <section id="sources-health-section" aria-label="Sources health" hidden></section>
+    <p class="empty" id="empty" hidden>Queue clear. Every story in this view has been reviewed.</p>
+  </main>
+
+  <aside class="preview-column" id="preview-column" aria-label="Mobile reader preview">
+    <div class="preview-shell">
+      <div class="preview-header">
+        <span class="preview-kicker">Chairside Mobile Preview</span>
+        <div class="preview-toggle" role="group" aria-label="Preview layer">
+          <button type="button" id="preview-layer1-btn" class="chip-btn is-active" aria-pressed="true">Layer 1</button>
+          <button type="button" id="preview-layer2-btn" class="chip-btn" aria-pressed="false">Layer 2</button>
+        </div>
+      </div>
+
+      <div class="phone-frame" id="mobile-preview">
+        <p class="preview-placeholder">Select a story card to preview how it appears in the infusion-chair reader.</p>
+      </div>
+    </div>
+  </aside>
+</div>
+
+<footer class="actions" id="action-bar" hidden>
+  <div class="selected-banner">
+    <span class="selected-label">Active story:</span>
+    <span class="selected-title" id="selected-title">None selected</span>
+  </div>
+  <div class="action-buttons" id="actions-pending_review">
+    <button type="button" id="btn-save-draft" class="secondary-btn">Save Draft</button>
+    <button type="button" id="btn-reject" class="danger-btn">Reject</button>
+    <button type="button" id="btn-approve" class="primary">Approve</button>
+  </div>
+  <div class="action-buttons" id="actions-quarantined_auto" hidden>
+    <button type="button" id="btn-rescue-quarantine" class="primary">Rescue to Review</button>
+    <button type="button" id="btn-reject-quarantine" class="danger-btn">Reject</button>
+    <button type="button" id="btn-dismiss-all-quarantine" class="danger-btn">Reject All Quarantined</button>
+  </div>
+  <div class="action-buttons" id="actions-retraction_flagged" hidden>
+    <button type="button" id="btn-confirm-retraction" class="danger-btn">Confirm Retraction &amp; Archive</button>
+    <button type="button" id="btn-clear-retraction" class="primary">Verified Clear (Restore)</button>
+  </div>
+  <div class="action-buttons" id="actions-published" hidden>
+    <button type="button" id="btn-save-correction" class="primary">Save Edits &amp; Correction</button>
+    <button type="button" id="btn-archive" class="danger-btn">Archive</button>
+  </div>
+</footer>
+
+<dialog id="confirm-dialog" aria-labelledby="confirm-title">
+  <h2 id="confirm-title" class="dialog-title">Confirm editorial decision</h2>
+  <p class="dialog-action-line" id="confirm-action-line"></p>
+  <div class="dialog-story-box">
+    <p class="dialog-story-meta" id="confirm-story-meta"></p>
+    <p class="dialog-story-headline" id="confirm-story-headline"></p>
+  </div>
+  <p class="dialog-warning" id="confirm-warning" hidden></p>
+
+  <div class="field-group" id="confirm-retraction-outcome-group" hidden>
+    <label for="confirm-retraction-outcome">Retraction resolution</label>
+    <select id="confirm-retraction-outcome" name="retraction_outcome">
+      <option value="retracted">Retracted (journal notice or formal retraction)</option>
+      <option value="withdrawn">Withdrawn (accelerated approval / trial withdrawn)</option>
+    </select>
+  </div>
+
+  <div class="field-group" id="confirm-audit-note-group" hidden>
+    <label for="confirm-audit-note" id="confirm-audit-note-label">Editorial audit note</label>
+    <textarea id="confirm-audit-note" name="audit_note" rows="3" placeholder="Document verification rationale, journal notice, or full-paper citation..."></textarea>
+  </div>
+
+  <p class="dialog-error" id="confirm-error" role="alert" hidden></p>
+
+  <form method="dialog" class="dialog-actions">
+    <button type="submit" value="cancel" id="confirm-cancel-btn" autofocus>Cancel</button>
+    <button type="button" id="confirm-submit-btn" class="primary">Confirm</button>
+  </form>
+</dialog>
+
+<script src="/admin/app.js"></script>
+</body>
+</html>

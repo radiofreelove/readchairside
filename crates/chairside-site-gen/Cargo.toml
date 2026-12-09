@@ -1,0 +1,14 @@
+[package]
+name = "chairside-site-gen"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "Static zero-JS public site and /admin/ workbench bundle generator for readchairside.com."
+
+[dependencies]
+chairside-types = { workspace = true }
+
+[lints]
+workspace = true

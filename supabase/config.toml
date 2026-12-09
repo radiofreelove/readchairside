@@ -1,0 +1,6 @@
+# Chairside Stage A Supabase project configuration.
+# Retains Postgres schema/migrations (0001-0008), fail-closed RLS, GoTrue Email OTP,
+# and TOTP MFA (aal2). Deno Edge Function blocks have been removed in readchairside
+# (pipeline runs as native Rust CLI; admin API runs on Cloudflare Workers).
+
+project_id = "chairside"

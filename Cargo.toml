@@ -1,0 +1,31 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/chairside-types",
+    "crates/chairside-validator",
+    "crates/chairside-site-gen",
+    "crates/chairside-pipeline",
+    "crates/chairside-admin-api",
+    "crates/chairside-core",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/radiofreelove/readchairside"
+publish = false
+
+[workspace.dependencies]
+chairside-types = { path = "crates/chairside-types" }
+chairside-validator = { path = "crates/chairside-validator" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+todo = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"

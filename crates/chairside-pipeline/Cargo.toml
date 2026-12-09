@@ -1,0 +1,15 @@
+[package]
+name = "chairside-pipeline"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "Native Rust clinical feed ingestion, deterministic vetting, and retraction-sweep CLI for GitHub Actions."
+
+[dependencies]
+chairside-types = { workspace = true }
+chairside-validator = { workspace = true }
+
+[lints]
+workspace = true

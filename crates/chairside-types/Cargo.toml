@@ -1,0 +1,11 @@
+[package]
+name = "chairside-types"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "Shared clinical, editorial, and privacy-preserving domain types and design tokens for Chairside."
+
+[lints]
+workspace = true

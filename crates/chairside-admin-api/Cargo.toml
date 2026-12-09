@@ -1,0 +1,15 @@
+[package]
+name = "chairside-admin-api"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "Stateless HTTPS Cloudflare Worker backend serving same-origin /api/admin/* editorial operations."
+
+[dependencies]
+chairside-types = { workspace = true }
+chairside-validator = { workspace = true }
+
+[lints]
+workspace = true

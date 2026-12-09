@@ -1,0 +1,37 @@
+# Rust / Cargo build outputs
+/target
+
+# Generated static site & build outputs
+/dist_site
+/build
+
+# Cloudflare Workers / Wrangler local state
+.wrangler
+
+# macOS & OS metadata
+.DS_Store
+Thumbs.db
+
+# XcodeGen & UniFFI generated iOS artifacts
+ios/*.xcodeproj
+ios/*.xcworkspace
+ios/DerivedData/
+ios/build/
+ios/Packages/ChairsideCoreKit/ChairsideCore.xcframework
+ios/Packages/ChairsideCoreKit/Sources/ChairsideCoreKit/chairside_core.swift
+ios/Packages/ChairsideCoreKit/Sources/ChairsideCoreFFI/
+*.xcuserdata
+*.xcscmblueprint
+*.xccheckout
+.swiftpm/
+
+# Secrets and local environment files
+.env*
+
+# Temporary & scratch artifacts
+*.tmp
+*.bak
+*.swp
+*~
+__pycache__/
+*.pyc
