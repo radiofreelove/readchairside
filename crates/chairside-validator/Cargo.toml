@@ -9,6 +9,11 @@ description = "Deterministic clinical grounding, rubric gating, style, and banne
 
 [dependencies]
 chairside-types = { workspace = true }
+regex = { workspace = true }
+url = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }
 
 [lints]
 workspace = true
