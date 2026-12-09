@@ -39,16 +39,19 @@ jobs:
       - name: Run workspace test suite (locked)
         run: cargo test --workspace --locked
 
-      - name: Verify domain hygiene, zero-JS public pages, and static assets
+      - name: Build and verify dist_site static bundle (zero-JS public pages & /admin/ hygiene)
+        run: cargo run --locked -p chairside-site-gen -- --out-dir dist_site --verify
+
+      - name: Verify domain hygiene and clinical JSON assets
         run: |
           set -euo pipefail
 
-          if grep -rn "chairside\.ai" crates/ assets/ admin/ supabase/ site/ AGENTS.md README.md; then
+          if grep -rn "chairside\.ai" crates/ assets/ admin/ supabase/ site/ AGENTS.md README.md wrangler.jsonc; then
             echo "ERROR: legacy chairside.ai reference found." >&2
             exit 1
           fi
 
-          if grep -rnE "(\b|@|//)chairside\.app\b" crates/ assets/ admin/ supabase/ site/ AGENTS.md README.md; then
+          if grep -rnE "(\b|@|//)chairside\.app\b" crates/ assets/ admin/ supabase/ site/ AGENTS.md README.md wrangler.jsonc; then
             echo "ERROR: legacy chairside.app reference found." >&2
             exit 1
           fi
@@ -59,24 +62,9 @@ jobs:
           test -s assets/fonts/AtkinsonHyperlegibleMono.ttf
           test -s assets/clinical/clinical_terms.json
           test -s assets/fixtures/sample_edition.json
-          test -s site/_headers
-          test -s site/favicon.png
-          test -s admin/index.html
+          test -s wrangler.jsonc
+          test -s admin/config.js
           test -s admin/app.js
-          test -s admin/styles.css
 
-          python3 - <<'PY'
-          import json, pathlib, sys
-
-          json.loads(pathlib.Path("assets/clinical/clinical_terms.json").read_text(encoding="utf-8"))
-          json.loads(pathlib.Path("assets/fixtures/sample_edition.json").read_text(encoding="utf-8"))
-
-          for name in ("index.html", "privacy.html", "editorial-standards.html"):
-              text = (pathlib.Path("site") / name).read_text(encoding="utf-8")
-              if "<script" in text.lower():
-                  sys.exit(f"ERROR: Public page site/{name} must contain zero <script> tags.")
-
-          robots = pathlib.Path("site/robots.txt").read_text(encoding="utf-8")
-          if "Disallow: /admin/" not in robots:
-              sys.exit("ERROR: site/robots.txt must disallow /admin/.")
-          PY
+          jq empty assets/clinical/clinical_terms.json
+          jq empty assets/fixtures/sample_edition.json

@@ -9,6 +9,12 @@ description = "Static zero-JS public site and /admin/ workbench bundle generator
 
 [dependencies]
 chairside-types = { workspace = true }
+maud = { workspace = true }
+regex = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+url = { workspace = true }
 
 [lints]
 workspace = true

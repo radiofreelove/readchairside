@@ -7,13 +7,15 @@
 //   ?redirect_to, or Cloudflare-Access-safe 6-digit email OTP code) + TOTP MFA
 //   enrollment/challenge via user.factors from GET /auth/v1/user, with automatic
 //   JWT refresh before expiry.
-// - All reads/writes route through the admin-stories Edge Function, which
-//   enforces strict CORS, public.editor_allowlist, MFA aal2 on writes,
-//   post_validator (with editor_grounding_notes), expected_updated_at optimistic
-//   concurrency, and the atomic admin_transition_story PostgreSQL RPC.
+// - All editorial reads/writes route by default to same-origin /api/admin/stories
+//   (chairside-admin-api Cloudflare Worker, configurable via /admin/config.js),
+//   enforcing public.editor_allowlist, MFA aal2 on writes, chairside-validator
+//   (with editor_grounding_notes), expected_updated_at optimistic concurrency,
+//   and the atomic admin_transition_story PostgreSQL RPC.
 // - Demo mode (?demo=1) runs strictly offline with an explicit
 //   "DEMO MODE - NO CHANGES SAVED" banner across all 5 triage views.
-// - Zero innerHTML anywhere; every dynamic link validates https: and uses
+// - Zero raw HTML sink assignments anywhere (DOM constructed exclusively via
+//   createElement and textContent); every dynamic link validates https: and uses
 //   rel="noopener noreferrer".
 
 const CANCER_TAGS = [
@@ -28,8 +30,8 @@ const CANCER_TAGS = [
   "Brain & CNS",
   "Head & Neck",
   "Sarcoma",
-  "Supportive Care",
-  "Other & Multi-Cancer"
+  "Other & Multi-Cancer",
+  "Supportive Care"
 ];
 
 const EVIDENCE_STAGES = [
@@ -146,7 +148,8 @@ const DEMO_STORIES = [
     updated_at: "2026-12-08T09:15:00.000Z",
     edition_date: null,
     source_name: "PubMed Clinical Oncology",
-    source_published_at: "2026-12-05T00:00:00.000Z",
+    source_published_at: null,
+    raw_source_published_at: "2026-12-05T00:00:00.000Z",
     badge: "Phase III Trial \u00B7 Breast Cancer",
     cancer_tag: "Breast",
     evidence_stage: "phase_3_trial",
@@ -166,7 +169,22 @@ const DEMO_STORIES = [
       "Phase III trial NCT04975308 in ESR1-mutant ER-positive breast cancer (442 patients). Abstract notes HR 0.62 favoring oral SERD.",
     extracted_ids: { pmid: "39990012", nct: "NCT04975308", doi: "10.1056/NEJMoa2401122" },
     scores: { evidence_stage: 21, human_relevance: 20, readability: 18, constructive_hope: 19 },
-    reasoning: "Auto-quarantined because full-paper median PFS figures (5.6 vs 2.9 months) were verified from the PDF supplement rather than the truncated RSS abstract.",
+    code_scores: {
+      evidence_stage_score: 21,
+      human_relevance_score: 20,
+      readability_score: 18,
+      constructive_hope_score: 19,
+      composite_score: 78
+    },
+    model_self_scores: {
+      evidence_stage_score: 23,
+      human_relevance_score: 21,
+      readability_score: 20,
+      constructive_hope_score: 21,
+      composite_score: 85
+    },
+    reasoning:
+      "Auto-quarantined because full-paper median PFS figures (5.6 vs 2.9 months) were verified from the PDF supplement rather than the truncated RSS abstract. [Deterministic audit: scores clamped 85 -> 78]",
     hard_fail_reasons: [
       "number_not_grounded_in_source:5.6",
       "number_not_grounded_in_source:2.9"
@@ -326,17 +344,67 @@ const state = {
   busy: false
 };
 
+const DEFAULT_ADMIN_API_URL = "/api/admin/stories";
+
+function getRuntimeConfig() {
+  const cfg = window.__CHAIRSIDE_ADMIN_CONFIG__;
+  return cfg && typeof cfg === "object" ? cfg : {};
+}
+
 function getMetaContent(name) {
   const el = document.querySelector('meta[name="' + name + '"]');
   return el ? (el.getAttribute("content") || "").trim() : "";
 }
 
+function safeAdminApiUrl(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== "string") return null;
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith("/") && !trimmed.startsWith("//")) {
+    return trimmed.replace(/\/+$/, "") || "/";
+  }
+  try {
+    const parsed = new URL(trimmed);
+    const isLocalOverride =
+      parsed.protocol === "http:" &&
+      (parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1");
+    if ((parsed.protocol !== "https:" && !isLocalOverride) || !parsed.hostname) {
+      return null;
+    }
+    return parsed.href.replace(/\/+$/, "");
+  } catch {
+    return null;
+  }
+}
+
+function getAdminApiUrl() {
+  const runtimeCfg = getRuntimeConfig();
+  const inputEl = document.getElementById("admin-api-url");
+  const inputVal = inputEl ? inputEl.value.trim() : "";
+  const storedVal = window.sessionStorage.getItem("chairside_admin_api_url") || "";
+  const runtimeVal =
+    typeof runtimeCfg.adminApiUrl === "string" ? runtimeCfg.adminApiUrl.trim() : "";
+  const metaVal = getMetaContent("chairside-admin-api-url");
+  const candidate =
+    storedVal || inputVal || runtimeVal || metaVal || DEFAULT_ADMIN_API_URL;
+  return safeAdminApiUrl(candidate);
+}
+
 function getSupabaseConfig() {
+  const runtimeCfg = getRuntimeConfig();
+  const runtimeUrl =
+    typeof runtimeCfg.supabaseUrl === "string" ? runtimeCfg.supabaseUrl.trim() : "";
+  const runtimeAnonKey =
+    typeof runtimeCfg.supabaseAnonKey === "string"
+      ? runtimeCfg.supabaseAnonKey.trim()
+      : "";
   const url =
+    runtimeUrl ||
     getMetaContent("chairside-supabase-url") ||
     window.sessionStorage.getItem("chairside_supabase_url") ||
     document.getElementById("supabase-url").value.trim();
   const anonKey =
+    runtimeAnonKey ||
     getMetaContent("chairside-supabase-anon-key") ||
     window.sessionStorage.getItem("chairside_supabase_anon_key") ||
     document.getElementById("supabase-anon-key").value.trim();
@@ -346,9 +414,89 @@ function getSupabaseConfig() {
   };
 }
 
-function saveSupabaseConfig(url, anonKey) {
+function saveSupabaseConfig(url, anonKey, adminApiUrl) {
   if (url) window.sessionStorage.setItem("chairside_supabase_url", url);
   if (anonKey) window.sessionStorage.setItem("chairside_supabase_anon_key", anonKey);
+  if (typeof adminApiUrl === "string") {
+    const cleaned = safeAdminApiUrl(adminApiUrl);
+    if (cleaned && cleaned !== DEFAULT_ADMIN_API_URL) {
+      window.sessionStorage.setItem("chairside_admin_api_url", cleaned);
+    } else if (!adminApiUrl.trim() || cleaned === DEFAULT_ADMIN_API_URL) {
+      window.sessionStorage.removeItem("chairside_admin_api_url");
+    }
+  }
+}
+
+function effectiveSourcePublishedAt(story) {
+  if (!story || typeof story !== "object") return null;
+  const primary =
+    typeof story.source_published_at === "string" && story.source_published_at.trim()
+      ? story.source_published_at.trim()
+      : null;
+  if (primary) return primary;
+  const rawFallback =
+    typeof story.raw_source_published_at === "string" &&
+      story.raw_source_published_at.trim()
+      ? story.raw_source_published_at.trim()
+      : null;
+  return rawFallback;
+}
+
+function normalizeStoryRecord(story) {
+  if (!story || typeof story !== "object") return story;
+  return {
+    ...story,
+    source_published_at: effectiveSourcePublishedAt(story)
+  };
+}
+
+function formatSubscoresLine(label, sub) {
+  if (!sub || typeof sub !== "object") return null;
+  const ev = sub.evidence_stage_score ?? sub.evidence_stage;
+  const rel = sub.human_relevance_score ?? sub.human_relevance;
+  const rd = sub.readability_score ?? sub.readability;
+  const hope = sub.constructive_hope_score ?? sub.constructive_hope;
+  if (
+    typeof ev !== "number" &&
+    typeof rel !== "number" &&
+    typeof rd !== "number" &&
+    typeof hope !== "number"
+  ) {
+    return null;
+  }
+  const comp =
+    typeof sub.composite_score === "number"
+      ? sub.composite_score
+      : Number(ev ?? 0) + Number(rel ?? 0) + Number(rd ?? 0) + Number(hope ?? 0);
+  return (
+    label +
+    " " +
+    comp +
+    "/100 (E " +
+    (ev ?? "–") +
+    " · R " +
+    (rel ?? "–") +
+    " · Rd " +
+    (rd ?? "–") +
+    " · H " +
+    (hope ?? "–") +
+    ")"
+  );
+}
+
+function extractDeterministicAuditNote(story) {
+  if (!story || typeof story !== "object") return null;
+  if (
+    typeof story.deterministic_audit_note === "string" &&
+    story.deterministic_audit_note.trim()
+  ) {
+    return story.deterministic_audit_note.trim();
+  }
+  if (typeof story.reasoning === "string") {
+    const match = story.reasoning.match(/\[Deterministic audit:[^\]]+\]/);
+    if (match) return match[0];
+  }
+  return null;
 }
 
 const EDITOR_SESSION_STORAGE_KEY = "chairside_editor_session_v1";
@@ -1379,26 +1527,52 @@ function renderQueue() {
         typeof story.model_self_scores.composite_score === "number"
         ? story.model_self_scores.composite_score
         : null;
+    const codeComposite =
+      story.code_scores &&
+        typeof story.code_scores.composite_score === "number"
+        ? story.code_scores.composite_score
+        : null;
     const hasCeilingNote =
       selfComposite !== null && comp !== null && selfComposite !== comp;
+    const auditNote = extractDeterministicAuditNote(story);
+    const codeScoresLine = formatSubscoresLine("Code ceiling", story.code_scores);
+    const modelScoresLine = formatSubscoresLine("Model self-score", story.model_self_scores);
 
-    if (story.reasoning || hasCeilingNote) {
+    if (story.reasoning || hasCeilingNote || auditNote || codeScoresLine || modelScoresLine) {
       const reasonBox = document.createElement("div");
       reasonBox.className = "diagnostic-box";
       const rTitle = document.createElement("span");
       rTitle.className = "diagnostic-title";
       rTitle.textContent = "Science Editor rationale & deterministic audit";
       reasonBox.appendChild(rTitle);
-      if (hasCeilingNote) {
+      if (hasCeilingNote || auditNote) {
         const clampNote = document.createElement("p");
         clampNote.className = "diagnostic-clamp-note";
-        clampNote.textContent =
-          "Deterministic ceiling applied: AI self-score " +
-          selfComposite +
-          "/100 -> Final " +
-          comp +
-          "/100";
+        const ceilingParts = [];
+        if (hasCeilingNote) {
+          ceilingParts.push(
+            "Deterministic ceiling applied: AI self-score " +
+              selfComposite +
+              "/100" +
+              (codeComposite !== null ? " · Code ceiling " + codeComposite + "/100" : "") +
+              " -> Final " +
+              comp +
+              "/100"
+          );
+        }
+        if (auditNote) {
+          ceilingParts.push(auditNote);
+        }
+        clampNote.textContent = ceilingParts.join(" · ");
         reasonBox.appendChild(clampNote);
+      }
+      if (codeScoresLine || modelScoresLine) {
+        const subscoresEl = document.createElement("p");
+        subscoresEl.className = "diagnostic-subscores";
+        subscoresEl.textContent = [codeScoresLine, modelScoresLine]
+          .filter(Boolean)
+          .join(" · ");
+        reasonBox.appendChild(subscoresEl);
       }
       if (story.reasoning) {
         const rText = document.createElement("span");
@@ -1533,10 +1707,14 @@ function renderQueue() {
         "story-" + story.id + "-source_published_at",
         "Source published date",
         "text",
-        story.source_published_at ? story.source_published_at.slice(0, 10) : "",
+        (effectiveSourcePublishedAt(story) || "").slice(0, 10),
         "YYYY-MM-DD",
         (val) => {
-          story.source_published_at = val.trim() || null;
+          const trimmed = val.trim();
+          story.source_published_at = trimmed || null;
+          if (!trimmed) {
+            story.raw_source_published_at = null;
+          }
           markEdited();
         }
       ),
@@ -1657,22 +1835,25 @@ async function supabaseAuthRequest(path, options) {
 async function callAdminStories({ method = "POST", query = "", payload = null, body = null }, allowRetry = true) {
   const requestPayload = payload !== null ? payload : body;
   const cfg = getSupabaseConfig();
-  if (!safeHttpsUrl(cfg.url) || !cfg.anonKey) {
-    throw new Error("Missing valid HTTPS Supabase URL or anon key.");
+  const adminApiUrl = getAdminApiUrl();
+  if (!adminApiUrl) {
+    throw new Error("Missing or unsafe Admin API endpoint URL.");
   }
   await ensureFreshSession();
 
   const headers = {
-    apikey: cfg.anonKey,
     Authorization: "Bearer " + state.session.access_token
   };
+  if (cfg.anonKey) {
+    headers.apikey = cfg.anonKey;
+  }
   const fetchOptions = { method, headers };
   if (requestPayload !== null && method !== "GET") {
     headers["Content-Type"] = "application/json";
     fetchOptions.body = JSON.stringify(requestPayload);
   }
 
-  const res = await fetch(cfg.url + "/functions/v1/admin-stories" + query, fetchOptions);
+  const res = await fetch(adminApiUrl + query, fetchOptions);
   if (res.status === 401 && allowRetry && state.session?.refresh_token) {
     await refreshAccessToken();
     return await callAdminStories({ method, query, payload: requestPayload }, false);
@@ -1727,7 +1908,9 @@ async function loadLiveStories({ preserveNotice = false } = {}) {
       method: "GET",
       query: "?" + params.toString()
     });
-    state.stories = data.stories || [];
+    state.stories = Array.isArray(data.stories)
+      ? data.stories.map((s) => normalizeStoryRecord(s))
+      : [];
     state.hasMore = Boolean(data.pagination?.hasMore);
     state.editionQuota = data.editionQuota || null;
     if (data.fieldLimits) state.fieldLimits = mergeFieldLimits(data.fieldLimits);
@@ -1755,8 +1938,10 @@ function revealAuthShell(modeText) {
   const cfg = getSupabaseConfig();
   const urlInput = document.getElementById("supabase-url");
   const keyInput = document.getElementById("supabase-anon-key");
+  const adminApiInput = document.getElementById("admin-api-url");
   if (cfg.url && !urlInput.value) urlInput.value = cfg.url;
   if (cfg.anonKey && !keyInput.value) keyInput.value = cfg.anonKey;
+  if (adminApiInput && !adminApiInput.value) adminApiInput.value = getAdminApiUrl();
   if (!cfg.url || !cfg.anonKey) {
     document.getElementById("supabase-config-drawer").open = true;
   }
@@ -1920,6 +2105,8 @@ function showAuthPanel(statusMsg) {
   const cfg = getSupabaseConfig();
   if (cfg.url) document.getElementById("supabase-url").value = cfg.url;
   if (cfg.anonKey) document.getElementById("supabase-anon-key").value = cfg.anonKey;
+  const adminApiInput = document.getElementById("admin-api-url");
+  if (adminApiInput) adminApiInput.value = getAdminApiUrl();
   if (!cfg.url || !cfg.anonKey) {
     document.getElementById("supabase-config-drawer").open = true;
   }
@@ -1938,7 +2125,7 @@ function buildEditsPayload(story) {
     approval_pathway: story.approval_pathway,
     is_supportive_care: Boolean(story.is_supportive_care),
     source_name: story.source_name || "",
-    source_published_at: story.source_published_at || null,
+    source_published_at: effectiveSourcePublishedAt(story),
     edition_date: story.edition_date || null,
     editor_grounding_notes: story.editor_grounding_notes ? story.editor_grounding_notes.trim() : null,
     correction_note: story.correction_note ? story.correction_note.trim() : null
@@ -2411,10 +2598,12 @@ function wireEvents() {
     e.preventDefault();
     const url = document.getElementById("supabase-url").value.trim().replace(/\/+$/, "");
     const anonKey = document.getElementById("supabase-anon-key").value.trim();
+    const adminApiInput = document.getElementById("admin-api-url");
+    const adminApiUrl = adminApiInput ? adminApiInput.value.trim() : "";
     const email = document.getElementById("login-email").value.trim();
     const password = document.getElementById("login-password").value;
 
-    saveSupabaseConfig(url, anonKey);
+    saveSupabaseConfig(url, anonKey, adminApiUrl);
     if (!email || !password) {
       setAuthStatus("Enter both email and password.");
       return;
@@ -2435,8 +2624,10 @@ function wireEvents() {
   document.getElementById("btn-magic-link").addEventListener("click", async () => {
     const url = document.getElementById("supabase-url").value.trim().replace(/\/+$/, "");
     const anonKey = document.getElementById("supabase-anon-key").value.trim();
+    const adminApiInput = document.getElementById("admin-api-url");
+    const adminApiUrl = adminApiInput ? adminApiInput.value.trim() : "";
     const email = document.getElementById("login-email").value.trim();
-    saveSupabaseConfig(url, anonKey);
+    saveSupabaseConfig(url, anonKey, adminApiUrl);
 
     if (!email) {
       setAuthStatus("Enter your editor email first.");
@@ -2468,9 +2659,11 @@ function wireEvents() {
     e.preventDefault();
     const url = document.getElementById("supabase-url").value.trim().replace(/\/+$/, "");
     const anonKey = document.getElementById("supabase-anon-key").value.trim();
+    const adminApiInput = document.getElementById("admin-api-url");
+    const adminApiUrl = adminApiInput ? adminApiInput.value.trim() : "";
     const email = document.getElementById("login-email").value.trim();
     const code = document.getElementById("email-otp-code").value.trim();
-    saveSupabaseConfig(url, anonKey);
+    saveSupabaseConfig(url, anonKey, adminApiUrl);
 
     if (!email) {
       setAuthStatus("Enter your editor email above first.");
@@ -2609,14 +2802,18 @@ async function init() {
     document.getElementById("workbench-tabs").hidden = false;
     document.getElementById("list-controls").hidden = false;
     document.getElementById("workbench").hidden = false;
-    state.stories = DEMO_STORIES.map((c) => ({
-      ...c,
-      scores: { ...c.scores },
-      hard_fail_reasons: [...c.hard_fail_reasons],
-      validator_warnings: [...c.validator_warnings],
-      extracted_ids: c.extracted_ids ? { ...c.extracted_ids } : null,
-      editorial_transitions: [...c.editorial_transitions]
-    }));
+    state.stories = DEMO_STORIES.map((c) =>
+      normalizeStoryRecord({
+        ...c,
+        scores: { ...c.scores },
+        code_scores: c.code_scores ? { ...c.code_scores } : null,
+        model_self_scores: c.model_self_scores ? { ...c.model_self_scores } : null,
+        hard_fail_reasons: [...c.hard_fail_reasons],
+        validator_warnings: [...c.validator_warnings],
+        extracted_ids: c.extracted_ids ? { ...c.extracted_ids } : null,
+        editorial_transitions: [...c.editorial_transitions]
+      })
+    );
     renderQueue();
     return;
   }

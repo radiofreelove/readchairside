@@ -4,6 +4,7 @@
 # Generated static site & build outputs
 /dist_site
 /build
+/crates/chairside-admin-api/build
 
 # Cloudflare Workers / Wrangler local state
 .wrangler

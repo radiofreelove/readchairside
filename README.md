@@ -57,6 +57,7 @@ See [`AGENTS.md`](AGENTS.md) for full contributor guardrails and enforcement rul
 ├── Cargo.toml                 # Rust 2024 workspace with strict safety & Clippy lints
 ├── Cargo.lock                 # Locked workspace dependency graph
 ├── rust-toolchain.toml        # Pinned stable Rust toolchain (rustfmt, clippy, wasm32-unknown-unknown)
+├── wrangler.jsonc             # Cloudflare Workers Static Assets (./dist_site) + /api/admin/* routing
 ├── crates/
 │   ├── chairside-types/       # Canonical clinical enums, models, glossary types, and palette tokens
 │   ├── chairside-validator/   # Deterministic numeric/HR/OS grounding, 12 banned stems, rubric gates
@@ -87,6 +88,7 @@ Ensure stable Rust with `rustfmt`, `clippy`, and `wasm32-unknown-unknown` is ins
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace --locked
+cargo run --locked -p chairside-site-gen -- --out-dir dist_site --verify
 ```
 
 ---

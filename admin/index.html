@@ -7,11 +7,13 @@
 <meta name="referrer" content="no-referrer">
 <meta name="chairside-supabase-url" content="">
 <meta name="chairside-supabase-anon-key" content="">
+<meta name="chairside-admin-api-url" content="/api/admin/stories">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Chairside Editor">
 <meta name="theme-color" content="#1A1715">
 <title>The Editor · Chairside clinical review workbench</title>
+<link rel="icon" type="image/png" href="/favicon.png">
 <link rel="stylesheet" href="/admin/styles.css">
 </head>
 <body>
@@ -61,6 +63,10 @@
         <div class="field-group">
           <label for="supabase-anon-key">Supabase anon key</label>
           <input type="text" id="supabase-anon-key" name="supabase_anon_key" placeholder="eyJ..." autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" required>
+        </div>
+        <div class="field-group">
+          <label for="admin-api-url">Admin API endpoint (same-origin default)</label>
+          <input type="text" id="admin-api-url" name="admin_api_url" placeholder="/api/admin/stories" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false">
         </div>
       </details>
 
@@ -241,6 +247,7 @@
   </form>
 </dialog>
 
+<script src="/admin/config.js"></script>
 <script src="/admin/app.js"></script>
 </body>
 </html>
