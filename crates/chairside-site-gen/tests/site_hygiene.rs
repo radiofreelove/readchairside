@@ -355,10 +355,22 @@ fn wrangler_jsonc_declares_workers_static_assets_contract() -> Result<(), SiteGe
         Some("readchairside")
     );
     assert_eq!(
+        parsed.get("main").and_then(serde_json::Value::as_str),
+        Some("build/worker/shim.mjs")
+    );
+    assert_eq!(
         parsed
             .get("compatibility_date")
             .and_then(serde_json::Value::as_str),
         Some("2026-12-01")
+    );
+    let build_cmd = parsed
+        .pointer("/build/command")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default();
+    assert!(
+        build_cmd.contains("chairside-site-gen") && build_cmd.contains("worker-build --release"),
+        "wrangler.jsonc build.command must build dist_site and worker-build --release: {build_cmd}"
     );
     assert_eq!(
         parsed

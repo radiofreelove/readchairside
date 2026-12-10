@@ -5,7 +5,7 @@
   // directly from ./dist_site (generated and verified by crates/chairside-site-gen), while
   // /api/admin/* invokes crates/chairside-admin-api first.
   "name": "readchairside",
-  "main": "crates/chairside-admin-api/build/worker/shim.mjs",
+  "main": "build/worker/shim.mjs",
   "compatibility_date": "2026-12-01",
   "workers_dev": false,
   "preview_urls": false,
@@ -16,7 +16,7 @@
     }
   ],
   "build": {
-    "command": "cargo run --release --locked -p chairside-site-gen -- --out-dir dist_site --verify && (cd crates/chairside-admin-api && worker-build --release)"
+    "command": "cargo run --release --locked -p chairside-site-gen -- --out-dir dist_site --verify && worker-build --release --out-dir ../../build crates/chairside-admin-api"
   },
   "assets": {
     "directory": "./dist_site",

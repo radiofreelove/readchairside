@@ -30,17 +30,40 @@ jobs:
       - name: Cache Cargo registry and build artifacts
         uses: Swatinem/rust-cache@v2
 
+      - name: Cache worker-build CLI
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/worker-build
+          key: worker-build-0.9.0-${{ runner.os }}
+
+      - name: Install worker-build v0.9.0
+        run: |
+          if ! command -v worker-build >/dev/null 2>&1; then
+            cargo install worker-build --version 0.9.0 --locked
+          fi
+
       - name: Check Rust formatting
         run: cargo fmt --all -- --check
 
       - name: Run Clippy across all workspace targets
         run: cargo clippy --workspace --all-targets -- -D warnings
 
+      - name: Check chairside-admin-api for wasm32-unknown-unknown (locked)
+        run: cargo check -p chairside-admin-api --target wasm32-unknown-unknown --locked
+
       - name: Run workspace test suite (locked)
         run: cargo test --workspace --locked
 
       - name: Build and verify dist_site static bundle (zero-JS public pages & /admin/ hygiene)
         run: cargo run --locked -p chairside-site-gen -- --out-dir dist_site --verify
+
+      - name: Build and verify Cloudflare Worker bundle (chairside-admin-api)
+        run: |
+          set -euo pipefail
+          worker-build --release --out-dir ../../build crates/chairside-admin-api
+          test -s build/worker/shim.mjs
+          test -s build/index.js
+          test -s build/index_bg.wasm
 
       - name: Verify domain hygiene and clinical JSON assets
         run: |
