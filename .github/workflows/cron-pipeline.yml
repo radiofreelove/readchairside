@@ -1,0 +1,221 @@
+name: Chairside Cron Pipeline
+
+on:
+  # ============================================================================
+  # UNCOMMENT AT PHASE 6 CUTOVER
+  # Keep cron schedules commented out while radiofreelove/chairside is active so
+  # readchairside never double-ingests or double-vets against live Supabase.
+  # ============================================================================
+  # schedule:
+  #   # chairside-pipeline ingest every 6 hours
+  #   - cron: "0 */6 * * *"
+  #   # chairside-pipeline vet hourly (20 minutes past every UTC hour; up to 288 candidates/day at batch_size 12)
+  #   - cron: "20 * * * *"
+  #   # chairside-pipeline check-retractions weekly on Sundays at 04:00 UTC
+  #   - cron: "0 4 * * 0"
+  workflow_dispatch:
+    inputs:
+      command:
+        description: "Pipeline subcommand to execute"
+        type: choice
+        required: true
+        default: "all"
+        options:
+          - ingest
+          - vet
+          - check-retractions
+          - all
+      dry_run:
+        description: "Run read-only with --dry-run (zero Supabase POST/PATCH/RPC writes)"
+        type: boolean
+        required: false
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: chairside-cron-pipeline
+  cancel-in-progress: false
+
+jobs:
+  run-pipeline:
+    name: Chairside Native Rust Pipeline
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install stable Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry and release build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Preflight Pipeline Configuration
+        id: preflight
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || false }}
+        run: |
+          set -euo pipefail
+
+          if [ -z "${SUPABASE_URL}" ]; then
+            if [ "${DRY_RUN}" = "true" ]; then
+              echo "::notice title=Chairside dry-run offline mode::SUPABASE_URL secret is not configured; executing --dry-run against default verified source registry."
+              echo "configured=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            echo "::notice title=Chairside cron skipped::SUPABASE_URL secret is not configured yet; skipping live pipeline invocation."
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          case "${SUPABASE_URL}" in
+            https://*) ;;
+            *)
+              echo "::error::SUPABASE_URL must start with https://"
+              exit 1
+              ;;
+          esac
+
+          if [ -z "${SUPABASE_SERVICE_ROLE_KEY}" ] && [ "${DRY_RUN}" != "true" ]; then
+            echo "::error::SUPABASE_SERVICE_ROLE_KEY is required when SUPABASE_URL is configured for live runs."
+            exit 1
+          fi
+
+          echo "configured=true" >> "$GITHUB_OUTPUT"
+
+      - name: Build chairside-pipeline (release, locked)
+        if: steps.preflight.outputs.configured == 'true'
+        run: cargo build --release --locked -p chairside-pipeline
+
+      - name: Run chairside-pipeline ingest
+        if: >-
+          steps.preflight.outputs.configured == 'true' && (
+            (github.event_name == 'schedule' && github.event.schedule == '0 */6 * * *') ||
+            (github.event_name == 'workflow_dispatch' && (inputs.command == 'all' || inputs.command == 'ingest'))
+          )
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          NCBI_API_KEY: ${{ secrets.NCBI_API_KEY }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || false }}
+        run: |
+          set -euo pipefail
+          EXTRA_ARGS=()
+          if [ "${DRY_RUN}" = "true" ]; then
+            EXTRA_ARGS+=(--dry-run)
+          fi
+
+          OUT_FILE="$(mktemp)"
+          trap 'rm -f "$OUT_FILE"' EXIT
+
+          set +e
+          cargo run --release --locked -p chairside-pipeline -- ingest "${EXTRA_ARGS[@]}" >"$OUT_FILE"
+          EXIT_CODE=$?
+          set -e
+
+          if jq -e . "$OUT_FILE" >/dev/null 2>&1; then
+            jq '{status, dryRun, sourcesProcessed, sourceErrorCount, maxConsecutiveSourceFailures, persisted, promotedClusterWinners, persistenceProgress, sourceErrors, summary}' "$OUT_FILE"
+            {
+              echo "### chairside-pipeline ingest (exit ${EXIT_CODE})"
+              echo '```json'
+              jq '{status, dryRun, sourceErrorCount, maxConsecutiveSourceFailures, persisted, promotedClusterWinners, persistenceProgress, sourceErrors, summary}' "$OUT_FILE"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            cat "$OUT_FILE"
+          fi
+
+          exit "$EXIT_CODE"
+
+      - name: Run chairside-pipeline vet
+        if: >-
+          always() &&
+          steps.preflight.outputs.configured == 'true' && (
+            (github.event_name == 'schedule' && github.event.schedule == '20 * * * *') ||
+            (github.event_name == 'workflow_dispatch' && (inputs.command == 'all' || inputs.command == 'vet'))
+          )
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_MODEL: ${{ secrets.GEMINI_MODEL }}
+          GEMINI_API_URL: ${{ secrets.GEMINI_API_URL }}
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          LLM_MODEL: ${{ secrets.LLM_MODEL }}
+          LLM_API_URL: ${{ secrets.LLM_API_URL }}
+          LLM_PAID_ZERO_RETENTION: ${{ secrets.LLM_PAID_ZERO_RETENTION }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || false }}
+        run: |
+          set -euo pipefail
+          EXTRA_ARGS=(--batch-size 12)
+          if [ "${DRY_RUN}" = "true" ]; then
+            EXTRA_ARGS+=(--dry-run)
+          fi
+
+          OUT_FILE="$(mktemp)"
+          trap 'rm -f "$OUT_FILE"' EXIT
+
+          set +e
+          cargo run --release --locked -p chairside-pipeline -- vet "${EXTRA_ARGS[@]}" >"$OUT_FILE"
+          EXIT_CODE=$?
+          set -e
+
+          if jq -e . "$OUT_FILE" >/dev/null 2>&1; then
+            jq '{status, error, dryRun, processed, inReview, quarantined, expiredStale, vetFailed, requeuedVetFailed, rateLimitedDeferred, upstreamDeferred, transientOutputDeferred, wallClockReached, deferredRemaining}' "$OUT_FILE"
+            {
+              echo "### chairside-pipeline vet (exit ${EXIT_CODE})"
+              echo '```json'
+              jq '{status, error, dryRun, processed, inReview, quarantined, expiredStale, vetFailed, rateLimitedDeferred, upstreamDeferred, transientOutputDeferred, wallClockReached}' "$OUT_FILE"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            cat "$OUT_FILE"
+          fi
+
+          exit "$EXIT_CODE"
+
+      - name: Run chairside-pipeline check-retractions
+        if: >-
+          always() &&
+          steps.preflight.outputs.configured == 'true' && (
+            (github.event_name == 'schedule' && github.event.schedule == '0 4 * * 0') ||
+            (github.event_name == 'workflow_dispatch' && (inputs.command == 'all' || inputs.command == 'check-retractions'))
+          )
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          NCBI_API_KEY: ${{ secrets.NCBI_API_KEY }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || false }}
+        run: |
+          set -euo pipefail
+          EXTRA_ARGS=()
+          if [ "${DRY_RUN}" = "true" ]; then
+            EXTRA_ARGS+=(--dry-run)
+          fi
+
+          OUT_FILE="$(mktemp)"
+          trap 'rm -f "$OUT_FILE"' EXIT
+
+          set +e
+          cargo run --release --locked -p chairside-pipeline -- check-retractions "${EXTRA_ARGS[@]}" >"$OUT_FILE"
+          EXIT_CODE=$?
+          set -e
+
+          if jq -e . "$OUT_FILE" >/dev/null 2>&1; then
+            jq '{status, dryRun, degraded, channelFailures, fdaWithdrawnCount, fdaWarnings, swept, flagged, clear, skippedUnchecked, backfilledDois}' "$OUT_FILE"
+            {
+              echo "### chairside-pipeline check-retractions (exit ${EXIT_CODE})"
+              echo '```json'
+              jq '{status, dryRun, degraded, channelFailures, fdaWithdrawnCount, fdaWarnings, swept, flagged, clear, skippedUnchecked, backfilledDois}' "$OUT_FILE"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            cat "$OUT_FILE"
+          fi
+
+          exit "$EXIT_CODE"

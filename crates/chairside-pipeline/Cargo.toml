@@ -10,6 +10,16 @@ description = "Native Rust clinical feed ingestion, deterministic vetting, and r
 [dependencies]
 chairside-types = { workspace = true }
 chairside-validator = { workspace = true }
+chrono = { workspace = true }
+quick-xml = { workspace = true }
+regex = { workspace = true }
+reqwest = { workspace = true }
+scraper = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+tokio = { workspace = true }
+url = { workspace = true }
 
 [lints]
 workspace = true
