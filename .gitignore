@@ -19,6 +19,7 @@ ios/*.xcworkspace
 ios/DerivedData/
 ios/build/
 ios/Packages/ChairsideCoreKit/ChairsideCore.xcframework
+ios/Packages/ChairsideCoreKit/Sources/ChairsideCoreKit/ChairsideCore.swift
 ios/Packages/ChairsideCoreKit/Sources/ChairsideCoreKit/chairside_core.swift
 ios/Packages/ChairsideCoreKit/Sources/ChairsideCoreFFI/
 *.xcuserdata

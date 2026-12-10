@@ -1,0 +1,6 @@
+[bindings.swift]
+module_name = "ChairsideCore"
+ffi_module_name = "ChairsideCoreFFI"
+generate_immutable_records = true
+generate_case_iterable_conformance = true
+generate_codable_conformance = true

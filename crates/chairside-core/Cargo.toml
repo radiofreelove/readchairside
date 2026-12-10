@@ -5,11 +5,25 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 publish.workspace = true
-description = "Synchronous Rust client core for the native SwiftUI Chairside iOS/iPadOS reader."
+description = "Synchronous UniFFI Rust client core for the native SwiftUI Chairside iOS/iPadOS reader."
+
+[lib]
+name = "chairside_core"
+crate-type = ["lib", "staticlib"]
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
 
 [dependencies]
 chairside-types = { workspace = true }
-chairside-validator = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+unicode-segmentation = { workspace = true }
+uniffi = { workspace = true }
+
+[target.'cfg(not(target_os = "ios"))'.dependencies]
+uniffi = { workspace = true, features = ["cli", "cargo-metadata"] }
 
 [lints]
 workspace = true

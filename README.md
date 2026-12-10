@@ -72,6 +72,11 @@ See [`AGENTS.md`](AGENTS.md) for full contributor guardrails and enforcement rul
 │   └── icons/                 # Verified opaque RGB iOS AppIcon.appiconset PNGs
 ├── site/                      # Public zero-JS copy, styles, favicons/icons, robots.txt, and _headers CSP
 ├── admin/                     # Clinical Review Workbench ("The Editor") static baseline
+├── ios/
+│   └── Packages/
+│       └── ChairsideCoreKit/  # Swift 6 Package wrapping ChairsideCore.xcframework + UniFFI Swift bindings
+├── tools/
+│   └── build_ios_xcframework.sh # Deterministic Apple XCFramework + Swift 6 UniFFI bindings builder
 └── supabase/
     ├── config.toml            # Stage A Supabase project configuration (zero Deno Edge Functions)
     ├── migrations/            # 0001_initial_schema.sql .. 0008_pipeline_audit_fixes.sql (verbatim)
@@ -89,6 +94,7 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace --locked
 cargo run --locked -p chairside-site-gen -- --out-dir dist_site --verify
+./tools/build_ios_xcframework.sh --bindings-only
 ```
 
 ---

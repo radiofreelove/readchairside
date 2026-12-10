@@ -65,16 +65,30 @@ jobs:
           test -s build/index.js
           test -s build/index_bg.wasm
 
+      - name: Build chairside-core staticlib and verify UniFFI Swift 6 bindings
+        run: |
+          set -euo pipefail
+          ./tools/build_ios_xcframework.sh --bindings-only --out-dir build/uniffi_swift
+          test -s build/uniffi_swift/ChairsideCore.swift
+          test -s build/uniffi_swift/ChairsideCoreFFI.h
+          test -s build/uniffi_swift/headers/module.modulemap
+          grep -q "import ChairsideCoreFFI" build/uniffi_swift/ChairsideCore.swift
+          grep -q "extension CompanionPalette: Sendable {}" build/uniffi_swift/ChairsideCore.swift
+          if grep -q "uniffiRustCallAsync" build/uniffi_swift/ChairsideCore.swift; then
+            echo "ERROR: async UniFFI bindings detected in ChairsideCore.swift." >&2
+            exit 1
+          fi
+
       - name: Verify domain hygiene and clinical JSON assets
         run: |
           set -euo pipefail
 
-          if grep -rn "chairside\.ai" crates/ assets/ admin/ supabase/ site/ AGENTS.md README.md wrangler.jsonc; then
+          if grep -rn "chairside\.ai" crates/ assets/ admin/ supabase/ site/ tools/ ios/ AGENTS.md README.md wrangler.jsonc; then
             echo "ERROR: legacy chairside.ai reference found." >&2
             exit 1
           fi
 
-          if grep -rnE "(\b|@|//)chairside\.app\b" crates/ assets/ admin/ supabase/ site/ AGENTS.md README.md wrangler.jsonc; then
+          if grep -rnE "(\b|@|//)chairside\.app\b" crates/ assets/ admin/ supabase/ site/ tools/ ios/ AGENTS.md README.md wrangler.jsonc; then
             echo "ERROR: legacy chairside.app reference found." >&2
             exit 1
           fi
@@ -88,6 +102,8 @@ jobs:
           test -s wrangler.jsonc
           test -s admin/config.js
           test -s admin/app.js
+          test -x tools/build_ios_xcframework.sh
+          test -s ios/Packages/ChairsideCoreKit/Package.swift
 
           jq empty assets/clinical/clinical_terms.json
           jq empty assets/fixtures/sample_edition.json
