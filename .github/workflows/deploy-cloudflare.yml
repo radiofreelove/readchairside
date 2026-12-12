@@ -142,6 +142,10 @@ jobs:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
         with:
+          # wrangler-action@v3 otherwise installs its built-in default (Wrangler 3.90.0), which
+          # predates wrangler.jsonc support, ignores this repo's config, and fails with
+          # "Missing entry-point". Pin a Wrangler 4 release that reads wrangler.jsonc.
+          wranglerVersion: "4.173.1"
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           command: ${{ inputs.dry_run && 'deploy --dry-run --outdir build/wrangler-dry-run' || 'deploy' }}
