@@ -183,10 +183,43 @@ jobs:
             -derivedDataPath ios/build/DerivedData \
             -resultBundlePath ios/build/ChairsideTests.xcresult \
             -skipPackagePluginValidation \
+            -test-timeouts-enabled YES \
+            -default-test-execution-time-allowance 240 \
             CHAIRSIDE_SUPABASE_URL= \
             CHAIRSIDE_SUPABASE_ANON_KEY= \
             | tee ios/build/xcodebuild-test.log
           grep -q "\*\* TEST SUCCEEDED \*\*" ios/build/xcodebuild-test.log
+
+      - name: Verify the Rust core is linked into exactly one image (no duplicate UniFFI symbols)
+        run: |
+          set -euo pipefail
+          # ChairsideAppTests loads into the app through TEST_HOST + BUNDLE_LOADER, so a second static
+          # copy of libchairside_core.a would duplicate every uniffi_chairside_core_* symbol at load time.
+          if grep -nE "is implemented in both|duplicate symbol" ios/build/xcodebuild-test.log; then
+            echo "ERROR: duplicate classes or symbols were reported while building or loading the tests." >&2
+            exit 1
+          fi
+          PRODUCTS="ios/build/DerivedData/Build/Products/Debug-iphonesimulator"
+          UUIDS="$(
+            find "$PRODUCTS" -type f \( -perm -u+x -o -name '*.dylib' \) ! -name '*.a' ! -name '*.o' -print0 \
+              | while IFS= read -r -d '' binary; do
+                  MATCHES="$(nm -gU "$binary" 2>/dev/null | grep -c ' _uniffi_chairside_core_' || true)"
+                  if [ "${MATCHES:-0}" -gt 0 ]; then
+                    echo "Defines uniffi_chairside_core_* (${MATCHES} symbols): ${binary#"$PRODUCTS"/}" >&2
+                    xcrun dwarfdump --uuid "$binary" | awk '{ print $2 }'
+                  fi
+                done | sort -u
+          )"
+          IMAGE_COUNT="$(printf '%s\n' "$UUIDS" | grep -c . || true)"
+          if [ "$IMAGE_COUNT" -gt 1 ]; then
+            echo "ERROR: libchairside_core.a is linked into ${IMAGE_COUNT} distinct images." >&2
+            exit 1
+          fi
+          if [ "$IMAGE_COUNT" -eq 0 ]; then
+            echo "::warning::No built image exports uniffi_chairside_core_* symbols; check the linkage manually."
+          else
+            echo "libchairside_core.a is linked into exactly one image."
+          fi
 
       - name: Build unsigned Release app for generic iOS device
         run: |

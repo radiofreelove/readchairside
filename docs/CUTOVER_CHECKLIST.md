@@ -10,8 +10,8 @@ Every step can be done from an iPhone or iPad through the GitHub, Cloudflare, Su
 - [ ] Repository secrets exist in `readchairside` (Settings, Secrets and variables, Actions):
   - Pipeline: `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, and optionally `NCBI_API_KEY`.
   - iOS release: `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `APP_STORE_CONNECT_KEY_ID`, `APP_STORE_CONNECT_ISSUER_ID`, `APP_STORE_CONNECT_PRIVATE_KEY`, `APPLE_TEAM_ID`, `APPLE_DISTRIBUTION_CERTIFICATE_BASE64`, `APPLE_DISTRIBUTION_CERTIFICATE_PASSWORD`, and `APPLE_PROVISIONING_PROFILE_BASE64` (an App Store profile for `com.readchairside.app`).
-  - Cloudflare deploy: `CLOUDFLARE_API_TOKEN` (Workers Scripts edit plus Workers Routes edit for `readchairside.com`) and `CLOUDFLARE_ACCOUNT_ID`.
-- [ ] The service-role key is stored only as a GitHub Actions secret and a Cloudflare Worker secret. It must never appear in `ios/`, an xcconfig, Info.plist, or the iOS release workflow.
+  - Cloudflare deploy: `CLOUDFLARE_API_TOKEN` (Workers Scripts edit plus Workers Routes edit for `readchairside.com`), `CLOUDFLARE_ACCOUNT_ID`, `SUPABASE_URL`, and `SUPABASE_ANON_KEY`. The Deploy Cloudflare workflow passes only the two public Supabase values into its build, where `chairside-site-gen` writes them to `dist_site/admin/config.js` and narrows the `/admin/*` `connect-src` to the exact Supabase origin. The same `SUPABASE_URL` and `SUPABASE_ANON_KEY` secrets serve the pipeline, iOS release, and Cloudflare deploy workflows.
+- [ ] The service-role key is stored only as a GitHub Actions secret for the cron pipeline and as a Cloudflare Worker runtime secret. It must never appear in `ios/`, an xcconfig, Info.plist, the iOS release workflow, or the Deploy Cloudflare workflow.
 
 ## Step 1: 48-hour `dry_run` comparison
 

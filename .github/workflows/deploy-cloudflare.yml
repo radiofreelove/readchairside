@@ -6,8 +6,16 @@ name: Deploy Cloudflare (readchairside.com)
 # Manual dispatch only until the Phase 6 cutover (docs/CUTOVER_CHECKLIST.md, step 2) confirms
 # Worker secrets and the readchairside.com custom-domain route.
 #
-# Worker runtime secrets (SUPABASE_URL, SUPABASE_ANON_KEY, SUPABASE_SERVICE_ROLE_KEY) are set once
-# with `wrangler secret put` and are never passed through this workflow.
+# Build-time public configuration: the public SUPABASE_URL and SUPABASE_ANON_KEY repository secrets
+# are passed to the credential check, the dist_site build, and the Wrangler deploy (whose
+# wrangler.jsonc build command re-runs chairside-site-gen). chairside-site-gen reads them to write
+# dist_site/admin/config.js (window.__CHAIRSIDE_ADMIN_CONFIG__) and to narrow the /admin/*
+# `connect-src` in dist_site/_headers to the exact Supabase origin. Both values are already public
+# (the anon key ships in the iOS app); Row Level Security and the Worker guard all writes.
+#
+# SUPABASE_SERVICE_ROLE_KEY is NEVER passed through this workflow. It exists only as a Cloudflare
+# Worker runtime secret (set once in the dashboard or with `wrangler secret put`), alongside the
+# Worker's own SUPABASE_URL and SUPABASE_ANON_KEY runtime secrets.
 
 on:
   workflow_dispatch:
@@ -69,24 +77,70 @@ jobs:
           cargo test --workspace --locked
           cargo check -p chairside-admin-api --target wasm32-unknown-unknown --locked
 
-      - name: Build and verify dist_site (zero-JS public pages, CSP headers)
-        run: cargo run --locked -p chairside-site-gen -- --out-dir dist_site --verify
-
-      - name: Validate Cloudflare credentials are configured
+      - name: Validate Cloudflare credentials and public Supabase build configuration
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
         run: |
           set -euo pipefail
-          for var in CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID; do
+          for var in CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID SUPABASE_URL SUPABASE_ANON_KEY; do
             if [ -z "${!var:-}" ]; then
               echo "ERROR: Required GitHub Secret $var is missing." >&2
               exit 1
             fi
           done
+          case "$SUPABASE_URL" in
+            https://*) ;;
+            *) echo "ERROR: SUPABASE_URL must start with https://." >&2; exit 1 ;;
+          esac
+
+      - name: Build and verify dist_site (zero-JS public pages, CSP headers, /admin/ config)
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+        run: |
+          set -euo pipefail
+          cargo run --locked -p chairside-site-gen -- --out-dir dist_site --verify
+          # The /admin/ Workbench must ship the real public Supabase endpoint, and its CSP must
+          # allow exactly that origin (never the *.supabase.co wildcard fallback).
+          python3 -I - <<'PY'
+          import os
+          import sys
+          from pathlib import Path
+          from urllib.parse import urlsplit
+
+          url = os.environ["SUPABASE_URL"].strip().rstrip("/")
+          parts = urlsplit(url)
+          origin = f"{parts.scheme}://{parts.hostname}"
+          if parts.port is not None and parts.port != 443:
+              origin += f":{parts.port}"
+
+          config = Path("dist_site/admin/config.js").read_text(encoding="utf-8")
+          if f'supabaseUrl: "{url}"' not in config:
+              sys.exit("ERROR: dist_site/admin/config.js does not carry the configured SUPABASE_URL.")
+          if 'supabaseAnonKey: ""' in config:
+              sys.exit("ERROR: dist_site/admin/config.js has an empty SUPABASE_ANON_KEY.")
+
+          headers = Path("dist_site/_headers").read_text(encoding="utf-8")
+          admin_connect = [
+              line for line in headers.splitlines()
+              if "connect-src" in line and "connect-src 'none'" not in line
+          ]
+          if not admin_connect:
+              sys.exit("ERROR: dist_site/_headers has no /admin/ connect-src directive.")
+          for line in admin_connect:
+              if origin not in line or "*.supabase.co" in line:
+                  sys.exit("ERROR: /admin/ connect-src is not narrowed to the exact Supabase origin.")
+          print("dist_site/admin/config.js and /admin/ connect-src carry the configured Supabase origin.")
+          PY
 
       - name: Deploy with Wrangler (wrangler.jsonc build runs site-gen + worker-build)
         uses: cloudflare/wrangler-action@v3
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}

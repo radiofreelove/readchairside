@@ -103,6 +103,10 @@ targets:
       - path: ChairsideAppTests
       - path: ../assets/fixtures/sample_edition.json
         buildPhase: resources
+    # ChairsideCoreKit is a product of both this bundle and the app it is loaded into (TEST_HOST +
+    # BUNDLE_LOADER), so Xcode builds it as one dynamic package-product framework that both load:
+    # libchairside_core.a is linked exactly once and no uniffi_chairside_core_* symbol is duplicated
+    # at test load time. ci.yml ("Verify the Rust core is linked into exactly one image") enforces it.
     dependencies:
       - target: Chairside
       - package: ChairsideCoreKit
