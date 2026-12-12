@@ -73,10 +73,19 @@ See [`AGENTS.md`](AGENTS.md) for full contributor guardrails and enforcement rul
 ├── site/                      # Public zero-JS copy, styles, favicons/icons, robots.txt, and _headers CSP
 ├── admin/                     # Clinical Review Workbench ("The Editor") static baseline
 ├── ios/
+│   ├── project.yml            # XcodeGen spec (the .xcodeproj is generated, never committed)
+│   ├── Config/                # Chairside.xcconfig (build-time Supabase URL/anon key, version)
+│   ├── ChairsideApp/          # Swift 6 SwiftUI app: App/, Core/, Design/, Views/, Resources/
+│   ├── ChairsideAppTests/     # XCTest: v1 + flutter. migration, v2 cache, Release fail-fast
+│   ├── ChairsideAppUITests/   # XCUITest: AX5 + 1.4x reflow, save/question persistence, labels
 │   └── Packages/
 │       └── ChairsideCoreKit/  # Swift 6 Package wrapping ChairsideCore.xcframework + UniFFI Swift bindings
+├── docs/
+│   └── CUTOVER_CHECKLIST.md   # Phase 6 switchover runbook (dry run, Worker, crons, TestFlight)
 ├── tools/
-│   └── build_ios_xcframework.sh # Deterministic Apple XCFramework + Swift 6 UniFFI bindings builder
+│   ├── build_ios_xcframework.sh # Deterministic Apple XCFramework + Swift 6 UniFFI bindings builder
+│   ├── pick_ios_simulator.py  # CI helper: most compact available iPhone simulator
+│   └── verify_ios_resources.py # Linux checks: privacy manifest, Info.plist, icons, project spec
 └── supabase/
     ├── config.toml            # Stage A Supabase project configuration (zero Deno Edge Functions)
     ├── migrations/            # 0001_initial_schema.sql .. 0008_pipeline_audit_fixes.sql (verbatim)
@@ -95,7 +104,29 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace --locked
 cargo run --locked -p chairside-site-gen -- --out-dir dist_site --verify
 ./tools/build_ios_xcframework.sh --bindings-only
+python3 tools/verify_ios_resources.py
 ```
+
+### iOS app (macOS, or GitHub Actions without a Mac)
+
+The Xcode project is generated from [`ios/project.yml`](ios/project.yml) and is never committed. The `ios-verify` job in [`.github/workflows/ci.yml`](.github/workflows/ci.yml) builds it on a `macos-15` runner on every push and pull request: it builds `ChairsideCore.xcframework`, runs `xcodegen generate`, runs XCTest and XCUITest on the most compact iPhone simulator available, and builds an unsigned Release app to confirm that `sample_edition.json` is excluded. On a Mac:
+
+```bash
+brew install xcodegen
+./tools/build_ios_xcframework.sh
+(cd ios && xcodegen generate)
+open ios/Chairside.xcodeproj
+```
+
+For a local build against a live Supabase project, create the git-ignored `ios/Config/Secrets.xcconfig` with `CHAIRSIDE_SUPABASE_URL = https:/$()/<project-ref>.supabase.co` and `CHAIRSIDE_SUPABASE_ANON_KEY = <anon key>`. Only the public anon key belongs in the app.
+
+### Release and deploy workflows
+
+- [`release-ios.yml`](.github/workflows/release-ios.yml): signed archive, App Store Connect IPA export, and TestFlight upload (manual dispatch or `v*` tag).
+- [`deploy-cloudflare.yml`](.github/workflows/deploy-cloudflare.yml): `wrangler deploy` of `dist_site/` and the admin Worker (manual dispatch until cutover).
+- [`cron-pipeline.yml`](.github/workflows/cron-pipeline.yml): `chairside-pipeline` ingest, vet, and retractions (schedules enabled at cutover).
+
+See [`docs/CUTOVER_CHECKLIST.md`](docs/CUTOVER_CHECKLIST.md) for the switchover order.
 
 ---
 

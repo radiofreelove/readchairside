@@ -37,3 +37,7 @@ ios/Packages/ChairsideCoreKit/Sources/ChairsideCoreFFI/
 *~
 __pycache__/
 *.pyc
+
+# Local-only iOS build configuration (Supabase anon key, signing identity)
+ios/Config/Secrets.xcconfig
+ios/Config/Signing.xcconfig

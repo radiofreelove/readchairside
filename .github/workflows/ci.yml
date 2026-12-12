@@ -107,3 +107,130 @@ jobs:
 
           jq empty assets/clinical/clinical_terms.json
           jq empty assets/fixtures/sample_edition.json
+
+      - name: Verify iOS privacy manifest, Info.plist, icons, and project spec (no Mac needed)
+        run: python3 -I tools/verify_ios_resources.py
+
+  ios-verify:
+    name: iOS Build, XCTest & XCUITest (macOS)
+    runs-on: macos-15
+    timeout-minutes: 75
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Select newest stable Xcode
+        run: |
+          set -euo pipefail
+          LATEST_XCODE="$(ls -d /Applications/Xcode_*.app 2>/dev/null | grep -ivE 'beta|rc' | sort -V | tail -n 1 || true)"
+          if [ -n "$LATEST_XCODE" ]; then
+            sudo xcode-select -s "$LATEST_XCODE/Contents/Developer"
+          fi
+          xcodebuild -version
+          swift --version
+
+      - name: Install stable Rust toolchain with Apple iOS targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios, aarch64-apple-ios-sim
+
+      - name: Cache Cargo registry and build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ios
+
+      - name: Install XcodeGen
+        run: |
+          set -euo pipefail
+          brew install xcodegen
+          xcodegen --version
+
+      - name: Build ChairsideCore.xcframework and ChairsideCoreKit Swift bindings
+        env:
+          SKIP_X86_64_IOS_SIM: "1"
+        run: |
+          set -euo pipefail
+          ./tools/build_ios_xcframework.sh
+          test -d ios/Packages/ChairsideCoreKit/ChairsideCore.xcframework
+          test -s ios/Packages/ChairsideCoreKit/Sources/ChairsideCoreKit/ChairsideCore.swift
+
+      - name: Generate Chairside.xcodeproj with XcodeGen
+        working-directory: ios
+        run: |
+          set -euo pipefail
+          xcodegen generate --spec project.yml
+          test -d Chairside.xcodeproj
+
+      - name: Boot the most compact iPhone simulator
+        run: |
+          set -euo pipefail
+          SELECTION="$(xcrun simctl list -j devices available | python3 -I tools/pick_ios_simulator.py)"
+          SIM_UDID="${SELECTION%% *}"
+          echo "Selected simulator: ${SELECTION}"
+          echo "SIM_UDID=${SIM_UDID}" >> "$GITHUB_ENV"
+          xcrun simctl boot "$SIM_UDID" || true
+          xcrun simctl bootstatus "$SIM_UDID" -b
+
+      - name: Run XCTest and XCUITest (AX5 + 1.4x comfort) on the simulator
+        run: |
+          set -euo pipefail
+          mkdir -p ios/build
+          xcodebuild test \
+            -project ios/Chairside.xcodeproj \
+            -scheme Chairside \
+            -configuration Debug \
+            -destination "id=${SIM_UDID}" \
+            -derivedDataPath ios/build/DerivedData \
+            -resultBundlePath ios/build/ChairsideTests.xcresult \
+            -skipPackagePluginValidation \
+            CHAIRSIDE_SUPABASE_URL= \
+            CHAIRSIDE_SUPABASE_ANON_KEY= \
+            | tee ios/build/xcodebuild-test.log
+          grep -q "\*\* TEST SUCCEEDED \*\*" ios/build/xcodebuild-test.log
+
+      - name: Build unsigned Release app for generic iOS device
+        run: |
+          set -euo pipefail
+          xcodebuild build \
+            -project ios/Chairside.xcodeproj \
+            -scheme Chairside \
+            -configuration Release \
+            -destination "generic/platform=iOS" \
+            -derivedDataPath ios/build/ReleaseDerivedData \
+            -skipPackagePluginValidation \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CHAIRSIDE_SUPABASE_URL= \
+            CHAIRSIDE_SUPABASE_ANON_KEY=
+
+      - name: Verify Release bundle contents (no sample edition, fonts and privacy manifest present)
+        run: |
+          set -euo pipefail
+          APP_PATH="ios/build/ReleaseDerivedData/Build/Products/Release-iphoneos/Chairside.app"
+          test -d "$APP_PATH"
+          if find "$APP_PATH" -name 'sample_edition.json' | grep -q .; then
+            echo "ERROR: sample_edition.json must never ship in a Release bundle." >&2
+            exit 1
+          fi
+          for resource in SourceSerif4.ttf AtkinsonHyperlegibleNext.ttf AtkinsonHyperlegibleMono.ttf OFL.txt PrivacyInfo.xcprivacy Assets.car; do
+            test -s "$APP_PATH/$resource" || { echo "ERROR: missing $resource in Release bundle." >&2; exit 1; }
+          done
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP_PATH/Info.plist")" = "com.readchairside.app"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleDisplayName' "$APP_PATH/Info.plist")" = "Chairside"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' "$APP_PATH/Info.plist")" = "17.0"
+          /usr/libexec/PlistBuddy -c 'Print :UIDeviceFamily' "$APP_PATH/Info.plist" | grep -q 2
+          test "$(/usr/libexec/PlistBuddy -c 'Print :NSPrivacyTracking' "$APP_PATH/PrivacyInfo.xcprivacy")" = "false"
+          if strings "$APP_PATH/Chairside" | grep -q -- '-UITestSampleEdition'; then
+            echo "ERROR: DEBUG-only launch switches leaked into the Release binary." >&2
+            exit 1
+          fi
+
+      - name: Upload test results on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: chairside-ios-test-results
+          path: |
+            ios/build/ChairsideTests.xcresult
+            ios/build/xcodebuild-test.log
+          if-no-files-found: ignore

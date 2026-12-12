@@ -1,0 +1,109 @@
+name: Deploy Cloudflare (readchairside.com)
+
+# Deploys the zero-JavaScript public site (dist_site/) and the /api/admin/* Worker
+# (crates/chairside-admin-api) to Cloudflare Workers Static Assets using wrangler.jsonc.
+#
+# Manual dispatch only until the Phase 6 cutover (docs/CUTOVER_CHECKLIST.md, step 2) confirms
+# Worker secrets and the readchairside.com custom-domain route.
+#
+# Worker runtime secrets (SUPABASE_URL, SUPABASE_ANON_KEY, SUPABASE_SERVICE_ROLE_KEY) are set once
+# with `wrangler secret put` and are never passed through this workflow.
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Build and validate the bundle with `wrangler deploy --dry-run` (no upload)"
+        type: boolean
+        required: false
+        default: true
+  # UNCOMMENT AFTER PHASE 6 CUTOVER to deploy every verified push to main.
+  # push:
+  #   branches:
+  #     - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-cloudflare
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Verify & Deploy Worker + Static Assets
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install stable Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
+
+      - name: Cache Cargo registry and build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: deploy
+
+      - name: Cache worker-build CLI
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/worker-build
+          key: worker-build-0.9.0-${{ runner.os }}
+
+      - name: Install worker-build v0.9.0
+        run: |
+          if ! command -v worker-build >/dev/null 2>&1; then
+            cargo install worker-build --version 0.9.0 --locked
+          fi
+
+      - name: Run mandatory Rust verification gates
+        run: |
+          set -euo pipefail
+          cargo fmt --all -- --check
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo test --workspace --locked
+          cargo check -p chairside-admin-api --target wasm32-unknown-unknown --locked
+
+      - name: Build and verify dist_site (zero-JS public pages, CSP headers)
+        run: cargo run --locked -p chairside-site-gen -- --out-dir dist_site --verify
+
+      - name: Validate Cloudflare credentials are configured
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          for var in CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID; do
+            if [ -z "${!var:-}" ]; then
+              echo "ERROR: Required GitHub Secret $var is missing." >&2
+              exit 1
+            fi
+          done
+
+      - name: Deploy with Wrangler (wrangler.jsonc build runs site-gen + worker-build)
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: ${{ inputs.dry_run && 'deploy --dry-run --outdir build/wrangler-dry-run' || 'deploy' }}
+
+      - name: Smoke-test public routes and admin API guard
+        if: ${{ !inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          for path in / /privacy /editorial-standards; do
+            HEADERS="$(curl -sS -D - -o /dev/null --max-time 30 "https://readchairside.com${path}")"
+            echo "$HEADERS" | head -n 1 | grep -q " 200" || { echo "ERROR: ${path} did not return 200." >&2; exit 1; }
+            echo "$HEADERS" | grep -qi "^content-security-policy:.*script-src 'none'" \
+              || { echo "ERROR: ${path} is missing the zero-JS CSP." >&2; exit 1; }
+          done
+          STATUS="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 30 "https://readchairside.com/api/admin/stories")"
+          case "$STATUS" in
+            401|403) echo "Admin API rejected an unauthenticated request (${STATUS})." ;;
+            *) echo "ERROR: unauthenticated /api/admin/stories returned ${STATUS}." >&2; exit 1 ;;
+          esac

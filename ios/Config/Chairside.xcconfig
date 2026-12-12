@@ -1,0 +1,27 @@
+// Chairside (com.readchairside.app) shared build configuration.
+//
+// Supabase endpoint configuration is injected at build time and lands in Info.plist as
+// `ChairsideSupabaseURL` / `ChairsideSupabaseAnonKey`. Values are NEVER committed here.
+//
+// Supply them in one of three ways (highest precedence first):
+//   1. xcodebuild command-line overrides (CI and release-ios.yml):
+//        xcodebuild ... CHAIRSIDE_SUPABASE_URL="$SUPABASE_URL" CHAIRSIDE_SUPABASE_ANON_KEY="$SUPABASE_ANON_KEY"
+//   2. A git-ignored `ios/Config/Secrets.xcconfig` (local development on a Mac):
+//        CHAIRSIDE_SUPABASE_URL = https:/$()/<project-ref>.supabase.co
+//        CHAIRSIDE_SUPABASE_ANON_KEY = <public anon key>
+//      (xcconfig treats `//` as a comment, hence the `https:/$()/` escape.)
+//   3. `SUPABASE_URL` / `SUPABASE_ANON_KEY` environment variables visible to xcodebuild.
+//
+// Only the public anon key belongs in the app. Never place the service-role key in any
+// build setting, xcconfig, or Info.plist.
+
+CHAIRSIDE_SUPABASE_URL = $(SUPABASE_URL)
+CHAIRSIDE_SUPABASE_ANON_KEY = $(SUPABASE_ANON_KEY)
+
+// Marketing version for the native SwiftUI rebuild. CURRENT_PROJECT_VERSION is overridden by
+// release-ios.yml with a monotonically increasing TestFlight build number.
+MARKETING_VERSION = 1.1.0
+CURRENT_PROJECT_VERSION = 1
+
+#include? "Signing.xcconfig"
+#include? "Secrets.xcconfig"

@@ -1,0 +1,293 @@
+name: Release iOS
+
+# Builds the native SwiftUI Chairside app (com.readchairside.app) from ios/project.yml, archives it
+# with the Rust ChairsideCore.xcframework, exports a signed App Store Connect IPA, and uploads it to
+# TestFlight. Only the public Supabase anon key is injected; the service-role key is never used here.
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_number:
+        description: "CFBundleVersion for TestFlight (must exceed every build already uploaded). Defaults to 100 + run number."
+        required: false
+        default: ""
+      upload_to_testflight:
+        description: "Upload the exported IPA to TestFlight"
+        type: boolean
+        required: false
+        default: true
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-ios
+  cancel-in-progress: false
+
+jobs:
+  release-ios:
+    name: Archive Signed IPA & Upload to TestFlight
+    runs-on: macos-15
+    timeout-minutes: 75
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Select newest stable Xcode
+        run: |
+          set -euo pipefail
+          LATEST_XCODE="$(ls -d /Applications/Xcode_*.app 2>/dev/null | grep -ivE 'beta|rc' | sort -V | tail -n 1 || true)"
+          if [ -n "$LATEST_XCODE" ]; then
+            sudo xcode-select -s "$LATEST_XCODE/Contents/Developer"
+          fi
+          xcodebuild -version
+
+      - name: Validate required iOS release secrets
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+          APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+          APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+          APP_STORE_CONNECT_PRIVATE_KEY: ${{ secrets.APP_STORE_CONNECT_PRIVATE_KEY }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_DISTRIBUTION_CERTIFICATE_BASE64: ${{ secrets.APPLE_DISTRIBUTION_CERTIFICATE_BASE64 }}
+          APPLE_DISTRIBUTION_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_DISTRIBUTION_CERTIFICATE_PASSWORD }}
+          APPLE_PROVISIONING_PROFILE_BASE64: ${{ secrets.APPLE_PROVISIONING_PROFILE_BASE64 }}
+        run: |
+          set -euo pipefail
+          for var in \
+            SUPABASE_URL \
+            SUPABASE_ANON_KEY \
+            APP_STORE_CONNECT_KEY_ID \
+            APP_STORE_CONNECT_ISSUER_ID \
+            APP_STORE_CONNECT_PRIVATE_KEY \
+            APPLE_TEAM_ID \
+            APPLE_DISTRIBUTION_CERTIFICATE_BASE64 \
+            APPLE_DISTRIBUTION_CERTIFICATE_PASSWORD \
+            APPLE_PROVISIONING_PROFILE_BASE64; do
+            if [ -z "${!var:-}" ]; then
+              echo "ERROR: Required GitHub Secret $var is missing." >&2
+              exit 1
+            fi
+          done
+          case "$SUPABASE_URL" in
+            https://*) ;;
+            *)
+              echo "ERROR: SUPABASE_URL must start with https:// (Release fail-fast)." >&2
+              exit 1
+              ;;
+          esac
+
+      - name: Resolve TestFlight build number
+        env:
+          INPUT_BUILD_NUMBER: ${{ github.event.inputs.build_number }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          set -euo pipefail
+          BUILD_NUMBER="${INPUT_BUILD_NUMBER:-}"
+          if [ -z "$BUILD_NUMBER" ]; then
+            BUILD_NUMBER="$((100 + RUN_NUMBER))"
+          fi
+          if ! [[ "$BUILD_NUMBER" =~ ^[0-9]+$ ]]; then
+            echo "ERROR: build_number must be a positive integer." >&2
+            exit 1
+          fi
+          echo "BUILD_NUMBER=${BUILD_NUMBER}" >> "$GITHUB_ENV"
+          echo "TestFlight build number: ${BUILD_NUMBER}"
+
+      - name: Configure ephemeral keychain, signing certificate, and provisioning profile
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_DISTRIBUTION_CERTIFICATE_BASE64: ${{ secrets.APPLE_DISTRIBUTION_CERTIFICATE_BASE64 }}
+          APPLE_DISTRIBUTION_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_DISTRIBUTION_CERTIFICATE_PASSWORD }}
+          APPLE_PROVISIONING_PROFILE_BASE64: ${{ secrets.APPLE_PROVISIONING_PROFILE_BASE64 }}
+        run: |
+          set -euo pipefail
+          KEYCHAIN_PATH="${{ runner.temp }}/chairside-build.keychain-db"
+          KEYCHAIN_PASSWORD="$(openssl rand -hex 24)"
+          CERT_PATH="${{ runner.temp }}/dist-cert.p12"
+          PROFILE_TMP="${{ runner.temp }}/dist.mobileprovision"
+          PROFILE_PLIST="${{ runner.temp }}/profile.plist"
+
+          B64_INPUT="$APPLE_DISTRIBUTION_CERTIFICATE_BASE64" python3 -c 'import base64, os, sys; sys.stdout.buffer.write(base64.b64decode(os.environ["B64_INPUT"]))' > "$CERT_PATH"
+          B64_INPUT="$APPLE_PROVISIONING_PROFILE_BASE64" python3 -c 'import base64, os, sys; sys.stdout.buffer.write(base64.b64decode(os.environ["B64_INPUT"]))' > "$PROFILE_TMP"
+
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security import "$CERT_PATH" -P "$APPLE_DISTRIBUTION_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security list-keychains -d user -s "$KEYCHAIN_PATH" login.keychain-db
+
+          security cms -D -i "$PROFILE_TMP" > "$PROFILE_PLIST"
+          PROFILE_UUID="$(/usr/libexec/PlistBuddy -c 'Print :UUID' "$PROFILE_PLIST")"
+          PROFILE_NAME="$(/usr/libexec/PlistBuddy -c 'Print :Name' "$PROFILE_PLIST")"
+          PROFILE_APP_ID="$(/usr/libexec/PlistBuddy -c 'Print :Entitlements:application-identifier' "$PROFILE_PLIST")"
+          if [ "$PROFILE_APP_ID" != "${APPLE_TEAM_ID}.com.readchairside.app" ]; then
+            echo "ERROR: provisioning profile is not for com.readchairside.app." >&2
+            exit 1
+          fi
+
+          mkdir -p "$HOME/Library/MobileDevice/Provisioning Profiles"
+          cp "$PROFILE_TMP" "$HOME/Library/MobileDevice/Provisioning Profiles/${PROFILE_UUID}.mobileprovision"
+
+          # Included by ios/Config/Chairside.xcconfig (`#include? "Signing.xcconfig"`) and git-ignored.
+          cat > ios/Config/Signing.xcconfig <<EOF
+          DEVELOPMENT_TEAM = ${APPLE_TEAM_ID}
+          CODE_SIGN_STYLE = Manual
+          CODE_SIGN_IDENTITY = Apple Distribution
+          CODE_SIGN_IDENTITY[sdk=iphoneos*] = Apple Distribution
+          PROVISIONING_PROFILE_SPECIFIER = ${PROFILE_NAME}
+          EOF
+
+          python3 - "$APPLE_TEAM_ID" "$PROFILE_NAME" "${{ runner.temp }}/ExportOptions.plist" <<'PY'
+          import pathlib, plistlib, sys
+          team_id, profile_name, out_path = sys.argv[1], sys.argv[2], sys.argv[3]
+          payload = {
+              "destination": "export",
+              "manageAppVersionAndBuildNumber": False,
+              "method": "app-store-connect",
+              "provisioningProfiles": {
+                  "com.readchairside.app": profile_name,
+              },
+              "signingCertificate": "Apple Distribution",
+              "signingStyle": "manual",
+              "stripSwiftSymbols": True,
+              "teamID": team_id,
+              "uploadSymbols": True,
+          }
+          pathlib.Path(out_path).write_bytes(plistlib.dumps(payload))
+          PY
+
+          echo "PROVISIONING_UUID=${PROFILE_UUID}" >> "$GITHUB_ENV"
+
+      - name: Install stable Rust toolchain with Apple iOS targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+          targets: aarch64-apple-ios, aarch64-apple-ios-sim
+
+      - name: Run Rust verification gates
+        run: |
+          set -euo pipefail
+          cargo fmt --all -- --check
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo test --workspace --locked
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Build ChairsideCore.xcframework and generate Chairside.xcodeproj
+        env:
+          SKIP_X86_64_IOS_SIM: "1"
+        run: |
+          set -euo pipefail
+          ./tools/build_ios_xcframework.sh
+          (cd ios && xcodegen generate --spec project.yml)
+
+      - name: Archive Release build
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+        run: |
+          set -euo pipefail
+          xcodebuild archive \
+            -project ios/Chairside.xcodeproj \
+            -scheme Chairside \
+            -configuration Release \
+            -destination "generic/platform=iOS" \
+            -archivePath "${{ runner.temp }}/Chairside.xcarchive" \
+            -derivedDataPath ios/build/ArchiveDerivedData \
+            -skipPackagePluginValidation \
+            CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
+            CHAIRSIDE_SUPABASE_URL="$SUPABASE_URL" \
+            CHAIRSIDE_SUPABASE_ANON_KEY="$SUPABASE_ANON_KEY"
+
+      - name: Verify archived app (Supabase config present, no sample edition, privacy manifest)
+        run: |
+          set -euo pipefail
+          APP_PATH="${{ runner.temp }}/Chairside.xcarchive/Products/Applications/Chairside.app"
+          test -d "$APP_PATH"
+          ARCHIVED_URL="$(/usr/libexec/PlistBuddy -c 'Print :ChairsideSupabaseURL' "$APP_PATH/Info.plist")"
+          ARCHIVED_KEY="$(/usr/libexec/PlistBuddy -c 'Print :ChairsideSupabaseAnonKey' "$APP_PATH/Info.plist")"
+          case "$ARCHIVED_URL" in
+            https://*) echo "ChairsideSupabaseURL is an https:// origin." ;;
+            *) echo "ERROR: archived ChairsideSupabaseURL is not https://." >&2; exit 1 ;;
+          esac
+          if [ -z "$ARCHIVED_KEY" ]; then
+            echo "ERROR: archived ChairsideSupabaseAnonKey is empty." >&2
+            exit 1
+          fi
+          if find "$APP_PATH" -name 'sample_edition.json' | grep -q .; then
+            echo "ERROR: sample_edition.json must never ship in a Release bundle." >&2
+            exit 1
+          fi
+          test -s "$APP_PATH/PrivacyInfo.xcprivacy"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP_PATH/Info.plist")" = "$BUILD_NUMBER"
+          echo "Marketing version: $(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP_PATH/Info.plist")"
+
+      - name: Export signed App Store Connect IPA
+        run: |
+          set -euo pipefail
+          xcodebuild -exportArchive \
+            -archivePath "${{ runner.temp }}/Chairside.xcarchive" \
+            -exportOptionsPlist "${{ runner.temp }}/ExportOptions.plist" \
+            -exportPath ios/build/ipa
+          test -s "$(find ios/build/ipa -maxdepth 1 -name '*.ipa' | head -n 1)"
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: chairside-ios-release-${{ env.BUILD_NUMBER }}
+          path: ios/build/ipa/*.ipa
+          if-no-files-found: error
+
+      - name: Upload IPA to TestFlight via App Store Connect API
+        if: github.event_name == 'push' || github.event.inputs.upload_to_testflight == 'true'
+        env:
+          APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+          APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+          APP_STORE_CONNECT_PRIVATE_KEY: ${{ secrets.APP_STORE_CONNECT_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          IPA_PATH="$(find ios/build/ipa -maxdepth 1 -name '*.ipa' | head -n 1)"
+          test -s "$IPA_PATH"
+
+          KEY_DIR="$HOME/.appstoreconnect/private_keys"
+          mkdir -p "$KEY_DIR"
+          KEY_FILE="$KEY_DIR/AuthKey_${APP_STORE_CONNECT_KEY_ID}.p8"
+
+          python3 - "$KEY_FILE" <<'PY'
+          import base64, os, pathlib, sys
+          raw = os.environ["APP_STORE_CONNECT_PRIVATE_KEY"].strip()
+          if "BEGIN PRIVATE KEY" not in raw:
+              raw = base64.b64decode(raw).decode("utf-8")
+          pathlib.Path(sys.argv[1]).write_text(raw.rstrip() + "\n", encoding="utf-8")
+          PY
+          chmod 600 "$KEY_FILE"
+
+          xcrun altool --upload-app \
+            --type ios \
+            --file "$IPA_PATH" \
+            --apiKey "$APP_STORE_CONNECT_KEY_ID" \
+            --apiIssuer "$APP_STORE_CONNECT_ISSUER_ID"
+
+      - name: Clean up ephemeral keychain, certificates, profile, signing config, and API key
+        if: always()
+        env:
+          APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+        run: |
+          security delete-keychain "${{ runner.temp }}/chairside-build.keychain-db" || true
+          rm -rf "${{ runner.temp }}/Chairside.xcarchive"
+          rm -f "${{ runner.temp }}/dist-cert.p12" \
+                "${{ runner.temp }}/dist.mobileprovision" \
+                "${{ runner.temp }}/profile.plist" \
+                "${{ runner.temp }}/ExportOptions.plist" \
+                "ios/Config/Signing.xcconfig" \
+                "$HOME/.appstoreconnect/private_keys/AuthKey_${APP_STORE_CONNECT_KEY_ID}.p8"
+          if [ -n "${PROVISIONING_UUID:-}" ]; then
+            rm -f "$HOME/Library/MobileDevice/Provisioning Profiles/${PROVISIONING_UUID}.mobileprovision"
+          fi
