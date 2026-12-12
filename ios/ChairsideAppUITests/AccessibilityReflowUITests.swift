@@ -23,6 +23,8 @@ final class AccessibilityReflowUITests: XCTestCase {
     private static let revealMargin: CGFloat = 16
     /// Drags shorter than this are swallowed by the scroll view's touch slop.
     private static let minimumDrag: CGFloat = 40
+    /// Release speed (pixels per second) for a momentum flick toward a distant target.
+    private static var flingVelocity: XCUIGestureVelocity { XCUIGestureVelocity(rawValue: 5000) }
 
     // MARK: Helpers
 
@@ -104,42 +106,89 @@ final class AccessibilityReflowUITests: XCTestCase {
         return 0
     }
 
-    /// Drags the content by `delta` points with an explicit press-drag-hold inside the safe middle
-    /// reading band: from about 58% to 22% of the window height when scrolling toward the end, and from
-    /// about 28% to 60% when scrolling back. It never starts on the sheet grabber or on the thumb bar,
-    /// and the final hold cancels momentum, so each drag moves a predictable distance and can never
-    /// pull-dismiss a `.sheet` with a fling.
+    /// Drags the content by `delta` points with an explicit press-drag gesture inside the visible
+    /// reading band. Inside a sheet the gesture stays in the safe middle band (about 58% to 22% of the
+    /// window height toward the end, 28% to 60% back) so it never touches the sheet grabber; in the
+    /// feed it may use the whole band above the `BottomThumbBar`, but never starts on the bar itself.
+    /// A precise drag holds before lifting, which cancels momentum, so it moves a predictable
+    /// distance and can never pull-dismiss a `.sheet`. A `fling` lifts at speed to cover thousands of
+    /// points of `AX5 + 1.4x` text in one gesture; callers only fling while far from the target, and
+    /// never back toward the top of a sheet.
     @MainActor
     private func drag(
         _ app: XCUIApplication,
         contentBy delta: CGFloat,
         within band: ClosedRange<CGFloat>,
+        inSheet: Bool,
+        fling: Bool,
         file: StaticString = #filePath,
         line: UInt = #line
     ) -> Bool {
         let window = app.windows.firstMatch
         let frame = window.frame
-        let upLimit = max(band.lowerBound + 12, frame.minY + frame.height * 0.22)
-        let downLimit = min(band.upperBound - 12, frame.minY + frame.height * 0.60)
+        let upLimit = inSheet
+            ? max(band.lowerBound + 12, frame.minY + frame.height * 0.22)
+            : max(band.lowerBound + 12, frame.minY + frame.height * 0.10)
+        let downLimit = inSheet
+            ? min(band.upperBound - 12, frame.minY + frame.height * 0.60)
+            : band.upperBound - 12
         guard downLimit - upLimit >= Self.minimumDrag else {
             XCTFail("Reading band \(band) is too small to scroll safely", file: file, line: line)
             return false
         }
-        let distance = min(max(abs(delta), Self.minimumDrag), downLimit - upLimit)
+        let distance = fling ? downLimit - upLimit : min(max(abs(delta), Self.minimumDrag), downLimit - upLimit)
         let startY: CGFloat
         let endY: CGFloat
         if delta > 0 {
-            startY = min(downLimit, frame.minY + frame.height * 0.58)
+            startY = inSheet ? min(downLimit, frame.minY + frame.height * 0.58) : downLimit
             endY = max(upLimit, startY - distance)
         } else {
-            startY = max(upLimit, frame.minY + frame.height * 0.28)
+            startY = inSheet ? max(upLimit, frame.minY + frame.height * 0.28) : upLimit
             endY = min(downLimit, startY + distance)
         }
         let origin = window.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0))
         let start = origin.withOffset(CGVector(dx: frame.width / 2, dy: startY - frame.minY))
         let end = origin.withOffset(CGVector(dx: frame.width / 2, dy: endY - frame.minY))
-        start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .default, thenHoldForDuration: 0.15)
+        if fling {
+            start.press(forDuration: 0.05, thenDragTo: end, withVelocity: Self.flingVelocity, thenHoldForDuration: 0)
+        } else {
+            start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .fast, thenHoldForDuration: 0.15)
+        }
         return true
+    }
+
+    /// While `target` lies below the feed's reading band, taps the thumb bar's "Next card" control as
+    /// long as that cannot jump past it by more than one reading band: each tap aligns the next card
+    /// (or the end-of-feed card) with the top of the feed. Far quicker than dragging through cards of
+    /// `AX5 + 1.4x` text, and it exercises the one-handed control a reader would use.
+    @MainActor
+    private func jumpWithThumbBar(
+        toward target: XCUIElement,
+        in app: XCUIApplication,
+        container: XCUIElement,
+        thumbBar: XCUIElement
+    ) {
+        let next = app.buttons["thumb-next"]
+        let anchors = app.descendants(matching: .any).matching(
+            NSPredicate(format: "identifier BEGINSWITH %@ OR identifier == %@", "story-card-", "end-of-feed-card")
+        )
+        for _ in 0..<8 {
+            guard next.exists, next.label == "Next card" else {
+                return
+            }
+            let band = visibleBand(in: app, container: container, avoiding: thumbBar)
+            let frame = target.frame
+            guard frame.minY > band.upperBound else {
+                return
+            }
+            let tops = anchors.allElementsBoundByIndex.map { $0.frame.minY }
+            guard let nextTop = tops.filter({ $0 > band.lowerBound + 1 }).min(),
+                  nextTop <= frame.minY || nextTop - frame.maxY < band.upperBound - band.lowerBound
+            else {
+                return
+            }
+            next.tap()
+        }
     }
 
     /// Scrolls `container` until `target` sits inside the visible reading band and is hittable. The
@@ -160,6 +209,10 @@ final class AccessibilityReflowUITests: XCTestCase {
             XCTFail("Element to scroll to does not exist", file: file, line: line)
             return false
         }
+        let inSheet = obstruction == nil
+        if let obstruction {
+            jumpWithThumbBar(toward: target, in: app, container: container, thumbBar: obstruction)
+        }
         var band: ClosedRange<CGFloat> = 0...0
         var frame = CGRect.zero
         for attempt in 0...maxDrags {
@@ -172,7 +225,10 @@ final class AccessibilityReflowUITests: XCTestCase {
                 }
                 break
             }
-            if attempt == maxDrags || !drag(app, contentBy: delta, within: band, file: file, line: line) {
+            let far = abs(delta) > (band.upperBound - band.lowerBound) * 2.5
+            let fling = far && (delta > 0 || !inSheet)
+            if attempt == maxDrags
+                || !drag(app, contentBy: delta, within: band, inSheet: inSheet, fling: fling, file: file, line: line) {
                 break
             }
         }
@@ -186,34 +242,6 @@ final class AccessibilityReflowUITests: XCTestCase {
             line: line
         )
         return false
-    }
-
-    /// Advances the feed card by card with the thumb bar's "Next card" control until `target` is in
-    /// view, then lets `scrollUntilReachable` make the final adjustment. Far quicker than dragging
-    /// through six cards of `AX5 + 1.4x` text.
-    @MainActor
-    private func advanceWithThumbBar(
-        to target: XCUIElement,
-        in app: XCUIApplication,
-        feed: XCUIElement,
-        thumbBar: XCUIElement,
-        file: StaticString = #filePath,
-        line: UInt = #line
-    ) {
-        let next = app.buttons["thumb-next"]
-        for _ in 0..<10 {
-            guard next.exists, next.label == "Next card" else {
-                break
-            }
-            if target.exists {
-                let band = visibleBand(in: app, container: feed, avoiding: thumbBar)
-                if revealDelta(for: target.frame, in: band) == 0 {
-                    break
-                }
-            }
-            next.tap()
-        }
-        scrollUntilReachable(target, in: app, container: feed, avoiding: thumbBar, file: file, line: line)
     }
 
     /// Dismisses the software keyboard with the feed's `.scrollDismissesKeyboard(.interactively)`
@@ -361,9 +389,9 @@ final class AccessibilityReflowUITests: XCTestCase {
         XCTAssertGreaterThanOrEqual(cards.count, 1)
         XCTAssertLessThanOrEqual(cards.count, 6, "Session cap is 6 stories")
 
-        // The finite session ends on the end-of-feed card, reached card by card from the thumb bar.
+        // The finite session ends on the end-of-feed card, reached card by card with "Next card".
         let endHeading = element(app, "end-of-feed-heading")
-        advanceWithThumbBar(to: endHeading, in: app, feed: feed, thumbBar: thumbBar)
+        scrollUntilReachable(endHeading, in: app, container: feed, avoiding: thumbBar)
         assertHorizontallyInside(endHeading, window)
 
         // Visit Prep opens from the thumb bar and its controls are reachable inside the sheet.
