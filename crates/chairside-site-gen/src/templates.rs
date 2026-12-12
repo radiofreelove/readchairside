@@ -72,6 +72,9 @@ const SAMPLE_GLOSSARY: [(&str, &str); 8] = [
     ),
 ];
 
+/// Luminous warm-ivory gallery canvas of the daylight-first public website (`site/styles.css`).
+const SITE_DAYLIGHT_CANVAS_HEX: &str = "#FAF7F2";
+
 /// Number of glossary terms the app shows before its "Show all N terms" control.
 const GLOSSARY_DEFAULT_VISIBLE: usize = 4;
 
@@ -183,8 +186,9 @@ fn render_public_shell(
     assets: &PublicAssetUrls,
     main_content: Markup,
 ) -> String {
-    let theme_hex = PaletteTokens::WARM_DARK.canvas.to_hex();
-    let paper_hex = PaletteTokens::WARM_PAPER.canvas.to_hex();
+    // The public site is daylight-first: browsers paint ivory chrome by default, and the app's
+    // Warm Dark canvas tints the chrome only where the OS asks for a dark scheme.
+    let warm_dark_hex = PaletteTokens::WARM_DARK.canvas.to_hex();
     let canonical = route.canonical_url();
     let mailto = format!("mailto:{CANONICAL_EDITORIAL_EMAIL}");
     let body_class = match route {
@@ -198,9 +202,9 @@ fn render_public_shell(
             head {
                 meta charset="utf-8";
                 meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover";
-                meta name="color-scheme" content="dark light";
-                meta name="theme-color" content=(theme_hex);
-                meta name="theme-color" media="(prefers-color-scheme: light)" content=(paper_hex);
+                meta name="color-scheme" content="light";
+                meta name="theme-color" content=(SITE_DAYLIGHT_CANVAS_HEX);
+                meta name="theme-color" media="(prefers-color-scheme: dark)" content=(warm_dark_hex);
                 meta name="description" content=(description);
                 meta property="og:type" content="website";
                 meta property="og:site_name" content="Chairside";
@@ -218,51 +222,59 @@ fn render_public_shell(
                     a href="#main-content" class="skip-link visually-hidden" { "Skip to main content" }
 
                     header class="site-header" {
-                        a class="brand-row" href="/" {
-                            img src=(assets.brand_icon_src) alt="" width="48" height="48" class="brand-mark";
-                            span class="brand-text" {
-                                span class="brand-title" { "Chairside" }
-                                span class="brand-tagline" { "Calm, vetted clinical reading for infusion days" }
+                        div class="wrap header-inner" {
+                            a class="brand-row" href="/" {
+                                img src=(assets.brand_icon_src) alt="" width="48" height="48" class="brand-mark";
+                                span class="brand-text" {
+                                    span class="brand-title" { "Chairside" }
+                                    span class="brand-tagline" { "Calm, vetted clinical reading for infusion days" }
+                                }
                             }
-                        }
 
-                        nav class="primary-nav" aria-label="Primary" {
-                            ul {
-                                (nav_link(PublicRoute::Overview, route, "Overview"))
-                                (nav_link(PublicRoute::EditorialStandards, route, "Editorial Standards"))
-                                (nav_link(PublicRoute::Privacy, route, "Privacy Policy"))
+                            nav class="primary-nav" aria-label="Primary" {
+                                ul {
+                                    (nav_link(PublicRoute::Overview, route, "Overview"))
+                                    (nav_link(PublicRoute::EditorialStandards, route, "Editorial Standards"))
+                                    (nav_link(PublicRoute::Privacy, route, "Privacy Policy"))
+                                }
                             }
                         }
                     }
 
                     main {
-                        (main_content)
+                        @if route == PublicRoute::Overview {
+                            (main_content)
+                        } @else {
+                            div class="wrap doc-wrap" { (main_content) }
+                        }
                     }
 
                     footer class="site-footer" {
-                        div class="footer-grid" {
-                            div class="footer-about" {
-                                p class="footer-brand" { "Chairside" }
-                                p {
-                                    "An independent, public-interest reading companion for people in cancer treatment and the people who sit beside them. Native for iPhone and iPad."
+                        div class="wrap" {
+                            div class="footer-grid" {
+                                div class="footer-about" {
+                                    p class="footer-brand" { "Chairside" }
+                                    p {
+                                        "An independent, public-interest reading companion for people in cancer treatment and the people who sit beside them. Native for iPhone and iPad."
+                                    }
+                                    p {
+                                        "Editorial desk: "
+                                        a href=(mailto) { (CANONICAL_EDITORIAL_EMAIL) }
+                                    }
                                 }
-                                p {
-                                    "Editorial desk: "
-                                    a href=(mailto) { (CANONICAL_EDITORIAL_EMAIL) }
+                                nav class="footer-nav" aria-label="Footer" {
+                                    ul class="footer-links" {
+                                        li { a href="/" { "Overview" } }
+                                        li { a href="/editorial-standards" { "Editorial Standards" } }
+                                        li { a href="/privacy" { "Privacy Policy" } }
+                                        li { a href=(PUBLIC_SOURCE_REPOSITORY_URL) { "Source code on GitHub" } }
+                                    }
                                 }
                             }
-                            nav class="footer-nav" aria-label="Footer" {
-                                ul class="footer-links" {
-                                    li { a href="/" { "Overview" } }
-                                    li { a href="/editorial-standards" { "Editorial Standards" } }
-                                    li { a href="/privacy" { "Privacy Policy" } }
-                                    li { a href=(PUBLIC_SOURCE_REPOSITORY_URL) { "Source code on GitHub" } }
-                                }
+                            p class="footer-fine" {
+                                "Not medical advice. Chairside summarizes published research for informational reading only. Canonical site: "
+                                a href=(CANONICAL_PUBLIC_ORIGIN) { "readchairside.com" }
                             }
-                        }
-                        p class="footer-fine" {
-                            "Not medical advice. Chairside summarizes published research for informational reading only. Canonical site: "
-                            a href=(CANONICAL_PUBLIC_ORIGIN) { "readchairside.com" }
                         }
                     }
                 }
@@ -412,15 +424,127 @@ fn device_preview() -> Markup {
     }
 }
 
+/// Duotone thumb-reach diagram: the bottom thumb bar sits inside a one-handed reach arc.
+fn diagram_thumb_reach() -> Markup {
+    html! {
+        svg class="dg dg-thumb" viewBox="0 0 300 260" width="300" height="260" aria-hidden="true" focusable="false" {
+            rect x="62" y="12" width="150" height="238" rx="26" fill="#FDFBF7" stroke="#1F4E37" stroke-width="3" {}
+            rect x="116" y="23" width="42" height="11" rx="5.5" fill="#1F4E37" {}
+            rect x="80" y="54" width="62" height="8" rx="4" fill="#1F4E37" {}
+            rect x="80" y="70" width="96" height="5" rx="2.5" fill="#1F4E37" fill-opacity="0.35" {}
+            rect x="78" y="90" width="118" height="92" rx="12" fill="#E6F0EA" stroke="#1F4E37" stroke-opacity="0.35" stroke-width="1.5" {}
+            rect x="92" y="104" width="84" height="6" rx="3" fill="#1F4E37" fill-opacity="0.6" {}
+            rect x="92" y="118" width="90" height="5" rx="2.5" fill="#1F4E37" fill-opacity="0.3" {}
+            rect x="92" y="130" width="74" height="5" rx="2.5" fill="#1F4E37" fill-opacity="0.3" {}
+            rect x="92" y="152" width="42" height="16" rx="8" fill="#1F4E37" fill-opacity="0.25" {}
+            rect x="140" y="152" width="42" height="16" rx="8" fill="#1F4E37" fill-opacity="0.25" {}
+            path d="M63.5 198 H210.5 V224 a24.5 24.5 0 0 1 -24.5 24.5 H88 a24.5 24.5 0 0 1 -24.5 -24.5 Z" fill="#CFE3D6" {}
+            line x1="63.5" y1="198" x2="210.5" y2="198" stroke="#1F4E37" stroke-opacity="0.5" stroke-width="1.5" {}
+            @for cx in ["86", "110", "134", "158"] {
+                circle cx=(cx) cy="218" r="6.5" fill="#1F4E37" {}
+            }
+            circle cx="186" cy="218" r="11" fill="#C45D38" {}
+            path d="M274 250 L104 250 A170 170 0 0 1 274 80 Z" fill="#1F4E37" fill-opacity="0.08" {}
+            path d="M104 250 A170 170 0 0 1 274 80" fill="none" stroke="#1F4E37" stroke-width="2.5" stroke-dasharray="6 7" stroke-linecap="round" {}
+            path d="M274 250 L196 224" stroke="#C45D38" stroke-width="2.5" stroke-dasharray="2 5" stroke-linecap="round" {}
+            circle cx="274" cy="250" r="8" fill="#C45D38" {}
+            circle cx="274" cy="250" r="15" fill="none" stroke="#C45D38" stroke-opacity="0.45" stroke-width="2.5" {}
+        }
+    }
+}
+
+/// Duotone proportion diagram: the control-free top quarter above the reading area.
+fn diagram_quiet_zone() -> Markup {
+    html! {
+        svg class="dg dg-quiet" viewBox="0 0 280 224" width="280" height="224" aria-hidden="true" focusable="false" {
+            defs {
+                pattern id="dg-quiet-hatch" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)" {
+                    line x1="0" y1="0" x2="0" y2="8" stroke="#C45D38" stroke-opacity="0.35" stroke-width="3" {}
+                }
+            }
+            rect x="70" y="12" width="112" height="200" rx="20" fill="#FDFBF7" stroke="#A8482A" stroke-width="2.5" {}
+            path d="M71.25 62 V32 a18.75 18.75 0 0 1 18.75 -18.75 H162 a18.75 18.75 0 0 1 18.75 18.75 V62 Z" fill="url(#dg-quiet-hatch)" {}
+            rect x="110" y="21" width="32" height="9" rx="4.5" fill="#A8482A" {}
+            rect x="84" y="38" width="44" height="7" rx="3.5" fill="#A8482A" {}
+            circle cx="88" cy="53" r="3.5" fill="#A8482A" {}
+            rect x="96" y="51" width="58" height="4" rx="2" fill="#A8482A" fill-opacity="0.55" {}
+            line x1="62" y1="62" x2="190" y2="62" stroke="#A8482A" stroke-width="2" stroke-dasharray="4 4" {}
+            rect x="82" y="74" width="88" height="80" rx="10" fill="#F8EAE2" stroke="#A8482A" stroke-opacity="0.35" stroke-width="1.5" {}
+            rect x="92" y="86" width="62" height="5" rx="2.5" fill="#1A211C" fill-opacity="0.55" {}
+            rect x="92" y="98" width="68" height="4" rx="2" fill="#1A211C" fill-opacity="0.25" {}
+            rect x="92" y="108" width="60" height="4" rx="2" fill="#1A211C" fill-opacity="0.25" {}
+            rect x="92" y="118" width="64" height="4" rx="2" fill="#1A211C" fill-opacity="0.25" {}
+            rect x="92" y="136" width="40" height="10" rx="5" fill="#A8482A" fill-opacity="0.3" {}
+            path d="M71.25 172 H180.75 V192 a18.75 18.75 0 0 1 -18.75 18.75 H90 a18.75 18.75 0 0 1 -18.75 -18.75 Z" fill="#F1D9CC" {}
+            @for cx in ["88", "105", "122", "139", "158"] {
+                circle cx=(cx) cy="188" r="5" fill="#A8482A" {}
+            }
+            path d="M196 14 H204 V61 H196" fill="none" stroke="#A8482A" stroke-width="2" stroke-linejoin="round" {}
+            path d="M196 66 H204 V210 H196" fill="none" stroke="#1A211C" stroke-opacity="0.4" stroke-width="2" stroke-linejoin="round" {}
+            text class="dg-num" x="214" y="44" fill="#A8482A" font-size="20" { "25%" }
+            text class="dg-num" x="214" y="144" fill="#4A4F4A" font-size="20" { "75%" }
+        }
+    }
+}
+
+/// Duotone waveform diagram: calm on-device read-aloud at a 0.46 speech rate.
+fn diagram_waveform() -> Markup {
+    const BAR_HEIGHTS: [u8; 22] = [
+        8, 14, 22, 30, 38, 34, 26, 20, 28, 40, 50, 44, 32, 24, 18, 26, 34, 28, 20, 14, 10, 6,
+    ];
+    html! {
+        svg class="dg dg-wave" viewBox="0 0 280 150" width="280" height="150" aria-hidden="true" focusable="false" {
+            line x1="12" y1="64" x2="268" y2="64" stroke="#6E3E53" stroke-opacity="0.25" stroke-width="1.5" {}
+            @for (index, height) in BAR_HEIGHTS.iter().enumerate() {
+                @let x = 14 + index * 12;
+                @let y = 64 - usize::from(*height) / 2;
+                @if index < 11 {
+                    rect x=(x) y=(y) width="6" height=(height) rx="3" fill="#6E3E53" {}
+                } @else {
+                    rect x=(x) y=(y) width="6" height=(height) rx="3" fill="#6E3E53" fill-opacity="0.3" {}
+                }
+            }
+            line x1="146" y1="26" x2="146" y2="102" stroke="#C45D38" stroke-width="2" stroke-linecap="round" {}
+            circle cx="146" cy="26" r="4" fill="#C45D38" {}
+            line x1="16" y1="130" x2="264" y2="130" stroke="#6E3E53" stroke-opacity="0.25" stroke-width="4" stroke-linecap="round" {}
+            line x1="16" y1="130" x2="130" y2="130" stroke="#6E3E53" stroke-width="4" stroke-linecap="round" {}
+            line x1="140" y1="123" x2="140" y2="137" stroke="#6E3E53" stroke-opacity="0.5" stroke-width="2" {}
+            circle cx="130" cy="130" r="7.5" fill="#FDFBF7" stroke="#6E3E53" stroke-width="2.5" {}
+            text class="dg-mono" x="122" y="117" fill="#6E3E53" font-size="12" text-anchor="end" { "0.46" }
+            text class="dg-mono" x="146" y="117" fill="#4A4F4A" font-size="12" { "0.5 default" }
+        }
+    }
+}
+
+/// Typographic scale diagram: 1.0x comfort text growing to the 3.1x accessibility ceiling.
+fn diagram_type_scale() -> Markup {
+    html! {
+        svg class="dg dg-scale" viewBox="0 0 420 150" width="420" height="150" aria-hidden="true" focusable="false" {
+            line x1="8" y1="112" x2="412" y2="112" stroke="#1A211C" stroke-opacity="0.2" stroke-width="1.5" {}
+            rect x="282" y="116" width="96" height="5" rx="2.5" fill="#D48B32" {}
+            text class="dg-serif" x="14" y="112" fill="#1F4E37" fill-opacity="0.55" font-size="24" { "Aa" }
+            text class="dg-serif" x="70" y="112" fill="#1F4E37" fill-opacity="0.7" font-size="34" { "Aa" }
+            text class="dg-serif" x="148" y="112" fill="#1F4E37" fill-opacity="0.85" font-size="53" { "Aa" }
+            text class="dg-serif" x="276" y="112" fill="#1F4E37" font-size="74" { "Aa" }
+            text class="dg-mono" x="16" y="140" fill="#4A4F4A" font-size="12" { "1.0x" }
+            text class="dg-mono" x="74" y="140" fill="#4A4F4A" font-size="12" { "1.4x" }
+            text class="dg-mono" x="154" y="140" fill="#4A4F4A" font-size="12" { "2.2x" }
+            text class="dg-mono" x="284" y="140" fill="#1F4E37" font-size="12" { "3.1x, nothing clipped" }
+            path d="M30 30 C 120 6, 220 6, 318 28" fill="none" stroke="#D48B32" stroke-width="2" stroke-dasharray="4 5" stroke-linecap="round" {}
+            path d="M310 20 L320 29 L307 33" fill="none" stroke="#D48B32" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" {}
+        }
+    }
+}
+
 /// Renders `/` (`dist_site/index.html`) as zero-JavaScript static HTML.
 #[must_use]
 pub fn render_home_page(assets: &PublicAssetUrls) -> String {
     let mailto = format!("mailto:{CANONICAL_EDITORIAL_EMAIL}");
     let body = html! {
-        div class="showcase" {
-            section class="hero" aria-labelledby="main-content" {
+        section class="band band-hero showcase" aria-labelledby="main-content" {
+            div class="wrap hero" {
                 div class="hero-copy" {
-                    p class="eyebrow" { "Chairside for iPhone and iPad" }
+                    p class="kicker" { "Chairside for iPhone and iPad" }
                     h1 id="main-content" tabindex="-1" {
                         "Quiet, verified reading for the "
                         em { "infusion chair" }
@@ -431,163 +555,166 @@ pub fn render_home_page(assets: &PublicAssetUrls) -> String {
                     p class="hero-sub" {
                         "Each edition holds at most six plain-English stories. Every one is checked by code against its primary source and signed off by a human editor, and then the edition simply ends. No account, no tracking, nothing to keep up with."
                     }
-                    div class="hero-meta" {
-                        div class="platform-badge" {
-                            span class="platform-glyph" aria-hidden="true" {
-                                span class="glyph-phone" {}
-                                span class="glyph-tablet" {}
-                            }
-                            span class="platform-text" {
-                                span class="platform-kicker" { "Native SwiftUI app" }
-                                span class="platform-title" { "iPhone & iPad" }
-                                span class="platform-detail" { "Requires iOS 17 or later" }
-                            }
-                        }
-                        div class="hero-links" {
-                            a href="#verification-heading" class="btn-link btn-primary" { "How stories are verified" }
-                            a href="/privacy" class="btn-link" { "Privacy Policy" }
-                        }
+                    ul class="hero-badges" aria-label="Platform and availability" {
+                        li { "Native SwiftUI app" }
+                        li { "iPhone & iPad" }
+                        li { "Requires iOS 17 or later" }
+                        li { "Free, no account" }
+                    }
+                    div class="hero-links" {
+                        a href="#verification-heading" class="btn-link btn-primary" { "How stories are verified" }
+                        a href="/privacy" class="btn-link" { "Privacy Policy" }
                     }
                 }
 
                 div class="hero-stage" {
-                    div class="preview-panel" {
-                        p class="preview-panel-title" id="preview-controls-title" { "Try the comfort settings" }
-                        div class="preview-groups" role="group" aria-labelledby="preview-controls-title" {
-                            fieldset class="preview-group" {
-                                legend { "Palette" }
-                                div class="pill-row" {
-                                    (preview_radio("preview-palette", "warm-dark", "Warm Dark", true))
-                                    (preview_radio("preview-palette", "warm-paper", "Warm Paper", false))
-                                    (preview_radio("preview-palette", "dark-contrast", "Dark High Contrast", false))
-                                    (preview_radio("preview-palette", "paper-contrast", "Paper High Contrast", false))
+                    div class="stage-layout" {
+                        div class="preview-panel" {
+                            p class="preview-panel-title" id="preview-controls-title" { "Try the comfort settings" }
+                            div class="preview-groups" role="group" aria-labelledby="preview-controls-title" {
+                                fieldset class="preview-group" {
+                                    legend { "Palette" }
+                                    div class="pill-row" {
+                                        (preview_radio("preview-palette", "warm-dark", "Warm Dark", true))
+                                        (preview_radio("preview-palette", "warm-paper", "Warm Paper", false))
+                                        (preview_radio("preview-palette", "dark-contrast", "Dark High Contrast", false))
+                                        (preview_radio("preview-palette", "paper-contrast", "Paper High Contrast", false))
+                                    }
                                 }
-                            }
-                            fieldset class="preview-group" {
-                                legend { "Comfort text" }
-                                div class="pill-row" {
-                                    (preview_radio("preview-scale", "1-0", "1.0x", true))
-                                    (preview_radio("preview-scale", "1-2", "1.2x", false))
-                                    (preview_radio("preview-scale", "1-4", "1.4x", false))
+                                fieldset class="preview-group" {
+                                    legend { "Comfort text" }
+                                    div class="pill-row" {
+                                        (preview_radio("preview-scale", "1-0", "1.0x", true))
+                                        (preview_radio("preview-scale", "1-2", "1.2x", false))
+                                        (preview_radio("preview-scale", "1-4", "1.4x", false))
+                                    }
                                 }
-                            }
-                            fieldset class="preview-group" {
-                                legend { "Thumb bar" }
-                                div class="pill-row" {
-                                    (preview_radio("preview-hand", "right", "Right hand", true))
-                                    (preview_radio("preview-hand", "left", "Left hand", false))
+                                fieldset class="preview-group" {
+                                    legend { "Thumb bar" }
+                                    div class="pill-row" {
+                                        (preview_radio("preview-hand", "right", "Right hand", true))
+                                        (preview_radio("preview-hand", "left", "Left hand", false))
+                                    }
                                 }
                             }
                         }
+                        div class="stage-mat" {
+                            (device_preview())
+                        }
                     }
-                    (device_preview())
-                }
-            }
-
-            ul class="trust-strip" aria-label="Chairside at a glance" {
-                li {
-                    span class="trust-figure" { "6" }
-                    span class="trust-label" { "stories at most per edition, then a resting card" }
-                }
-                li {
-                    span class="trust-figure" { "0" }
-                    span class="trust-label" { "accounts, trackers, ads, or analytics" }
-                }
-                li {
-                    span class="trust-figure" { "100%" }
-                    span class="trust-label" { "of stories pass deterministic code checks and human sign-off" }
-                }
-                li {
-                    span class="trust-figure" { "Free" }
-                    span class="trust-label" { "independent, public-interest project" }
                 }
             }
         }
 
-        section class="feature feature-ergonomics" aria-labelledby="ergonomics-heading" {
-            div class="feature-intro" {
-                p class="eyebrow" { "Infusion-chair ergonomics" }
-                h2 id="ergonomics-heading" { "Built for one free hand and a tired afternoon" }
-                p class="feature-lead" {
-                    "An IV line, a warm blanket, a phone held in whichever hand is free. Chairside keeps every control within easy thumb reach and lets the text grow as large as you need without anything getting cut off."
-                }
-            }
-
-            div class="ergo-layout" {
-                div class="ergo-diagrams" aria-hidden="true" {
-                    @for (hand, label) in [("right", "Right-hand layout"), ("left", "Left-hand layout")] {
-                        div class={ "ergo-phone ergo-" (hand) } {
-                            span class="ergo-quiet" { span { "Quiet zone" } span { "no controls" } }
-                            span class="ergo-reading" {
-                                span class="ergo-line ergo-line-long" {}
-                                span class="ergo-line" {}
-                                span class="ergo-line ergo-line-long" {}
-                                span class="ergo-line ergo-line-short" {}
-                            }
-                            span class="ergo-reach" {}
-                            span class="ergo-bar" {
-                                span class="ergo-key" {} span class="ergo-key" {} span class="ergo-key" {} span class="ergo-key" {} span class="ergo-key ergo-key-next" {}
-                            }
-                            span class="ergo-caption" { (label) }
-                        }
+        section class="band band-trust" aria-label="Chairside at a glance" {
+            div class="wrap" {
+                ul class="trust-strip" {
+                    li class="trust-pine" {
+                        span class="trust-figure" { "6" }
+                        span class="trust-label" { "stories at most per edition, then a resting card" }
+                    }
+                    li class="trust-terracotta" {
+                        span class="trust-figure" { "0" }
+                        span class="trust-label" { "accounts, trackers, ads, or analytics" }
+                    }
+                    li class="trust-fig" {
+                        span class="trust-figure" { "100%" }
+                        span class="trust-label" { "of stories pass deterministic code checks and human sign-off" }
+                    }
+                    li class="trust-marigold" {
+                        span class="trust-figure" { "Free" }
+                        span class="trust-label" { "independent, public-interest project" }
                     }
                 }
-
-                ul class="feature-grid" {
-                    li class="feature-tile" {
-                        span class="tile-figure" { "56pt" }
-                        h3 { "One-handed thumb bar" }
-                        p { "Filter, Comfort, Visit prep, About, and Next card sit in a bottom bar with targets of at least 56 points. Switch to left-hand mode and the order mirrors, so Next card stays under your thumb." }
-                    }
-                    li class="feature-tile" {
-                        span class="tile-figure" { "25%" }
-                        h3 { "A control-free quiet zone" }
-                        p { "The top quarter of the screen holds only the masthead and a soft presence dot. Nothing tappable lives where a thumb cannot comfortably reach." }
-                    }
-                    li class="feature-tile" {
-                        span class="tile-figure" { "0.46" }
-                        h3 { "Calm read-aloud, on device" }
-                        p { "Listen reads a story with the iPhone's built-in voice at a 0.46 speech rate, a little slower than the iOS default of 0.5. It ducks other audio, stops cleanly on a second tap, and never sends text to a speech service." }
-                    }
-                    li class="feature-tile" {
-                        span class="tile-figure" { "3.1x" }
-                        h3 { "Large text that never clips" }
-                        p { "The largest accessibility text size combined with 1.4x comfort scaling reaches about 3.1 times normal. Cards, pills, and the thumb bar reflow down to a 320 by 568 point screen with nothing truncated. Action pills stay at least 52 points tall." }
-                    }
-                }
-            }
-
-            div class="scale-ribbon" aria-hidden="true" {
-                span class="scale-sample scale-1" { "Aa" span { "1.0x" } }
-                span class="scale-sample scale-2" { "Aa" span { "1.4x" } }
-                span class="scale-sample scale-3" { "Aa" span { "2.2x" } }
-                span class="scale-sample scale-4" { "Aa" span { "3.1x" } }
             }
         }
 
-        section class="feature feature-finite" aria-labelledby="finite-heading" {
-            div class="finite-layout" {
-                div class="feature-intro" {
-                    p class="eyebrow" { "Finite by design" }
+        section class="band band-ergonomics" aria-labelledby="ergonomics-heading" {
+            div class="wrap" {
+                div class="section-head" {
+                    p class="kicker" { "Infusion-chair ergonomics" }
+                    h2 id="ergonomics-heading" { "Built for one free hand and a tired afternoon" }
+                    p class="section-lead" {
+                        "An IV line, a warm blanket, a phone held in whichever hand is free. Chairside keeps every control within easy thumb reach and lets the text grow as large as you need without anything getting cut off."
+                    }
+                }
+
+                ul class="bento" {
+                    li class="bento-card bento-thumb" {
+                        div class="bento-art" { (diagram_thumb_reach()) }
+                        div class="bento-copy" {
+                            span class="bento-figure" { "56pt" }
+                            h3 { "One-handed thumb bar" }
+                            p { "Filter, Comfort, Visit prep, About, and Next card sit in a bottom bar with targets of at least 56 points. Switch to left-hand mode and the order mirrors, so Next card stays under your thumb." }
+                        }
+                    }
+                    li class="bento-card bento-quiet" {
+                        div class="bento-art" { (diagram_quiet_zone()) }
+                        div class="bento-copy" {
+                            span class="bento-figure" { "25%" }
+                            h3 { "A control-free quiet zone" }
+                            p { "The top quarter of the screen holds only the masthead and a soft presence dot. Nothing tappable lives where a thumb cannot comfortably reach." }
+                        }
+                    }
+                    li class="bento-card bento-listen" {
+                        div class="bento-art" { (diagram_waveform()) }
+                        div class="bento-copy" {
+                            span class="bento-figure" { "0.46" }
+                            h3 { "Calm read-aloud, on device" }
+                            p { "Listen reads a story with the iPhone's built-in voice at a 0.46 speech rate, a little slower than the iOS default of 0.5. It ducks other audio, stops cleanly on a second tap, and never sends text to a speech service." }
+                        }
+                    }
+                    li class="bento-card bento-scale" {
+                        div class="bento-art" { (diagram_type_scale()) }
+                        div class="bento-copy" {
+                            span class="bento-figure" { "3.1x" }
+                            h3 { "Large text that never clips" }
+                            p { "The largest accessibility text size combined with 1.4x comfort scaling reaches about 3.1 times normal. Cards, pills, and the thumb bar reflow down to a 320 by 568 point screen with nothing truncated. Action pills stay at least 52 points tall." }
+                        }
+                    }
+                }
+            }
+        }
+
+        section class="band band-finite" aria-labelledby="finite-heading" {
+            div class="wrap finite-layout" {
+                div class="section-head" {
+                    p class="kicker" { "Finite by design" }
                     h2 id="finite-heading" { "An edition that ends, on purpose" }
-                    p class="feature-lead" {
+                    p class="section-lead" {
                         "There is no infinite scroll and no streak to protect. Each reading session holds at most six stories, with up to two places reserved for supportive-care research about living better during treatment. Then the edition closes with a resting card."
                     }
                 }
-                div class="end-card" {
-                    span class="end-card-mark" aria-hidden="true" {}
-                    p class="end-card-heading" { (APP_CAUGHT_UP_MESSAGE) }
-                    p class="end-card-note" { (APP_END_OF_FEED_DISCLAIMER) }
+                div class="edition" {
+                    ol class="edition-track" aria-label="One edition, six places at most" {
+                        @for place in ["1", "2", "3", "4"] {
+                            li class="edition-slot" {
+                                span class="slot-number" { (place) }
+                                span class="slot-label" { "Research story" }
+                            }
+                        }
+                        @for place in ["5", "6"] {
+                            li class="edition-slot edition-slot-care" {
+                                span class="slot-number" { (place) }
+                                span class="slot-label" { "Reserved for supportive care" }
+                            }
+                        }
+                    }
+                    div class="end-card" {
+                        span class="end-card-mark" aria-hidden="true" {}
+                        p class="end-card-heading" { (APP_CAUGHT_UP_MESSAGE) }
+                        p class="end-card-note" { (APP_END_OF_FEED_DISCLAIMER) }
+                    }
                 }
             }
         }
 
-        section class="feature feature-visit" aria-labelledby="visit-heading" {
-            div class="visit-layout" {
-                div class="feature-intro" {
-                    p class="eyebrow" { "Clinic Visit Prep" }
+        section class="band band-visit" aria-labelledby="visit-heading" {
+            div class="wrap visit-layout" {
+                div class="section-head" {
+                    p class="kicker" { "Clinic Visit Prep" }
                     h2 id="visit-heading" { "Bring your questions, not your phone's history" }
-                    p class="feature-lead" {
+                    p class="section-lead" {
                         "Tap Save for my oncologist on any story. Chairside keeps an offline snapshot, lets you write a private question of up to 280 characters, and builds a plain-text list you can print or share with your care team when you choose."
                     }
                     ul class="check-list" {
@@ -598,26 +725,29 @@ pub fn render_home_page(assets: &PublicAssetUrls) -> String {
                 }
 
                 div class="visit-preview" {
-                    div class="sheet" aria-label="Clinic Visit Prep preview" role="group" {
-                        div class="sheet-header" {
-                            p class="sheet-title" { "Clinic Visit Prep" }
-                            span class="sheet-done" aria-hidden="true" { "Done" }
+                    div class="slip" aria-label="Clinic Visit Prep preview" role="group" {
+                        span class="slip-ribbon" aria-hidden="true" {}
+                        div class="slip-header" {
+                            p class="slip-title" { "Clinic Visit Prep" }
+                            span class="slip-done" aria-hidden="true" { "Done" }
                         }
-                        p class="sheet-intro" { (APP_VISIT_PREP_INTRO) }
-                        div class="sheet-entry" {
-                            p class="app-badge" { (SAMPLE_BADGE) }
-                            p class="sheet-headline" { (SAMPLE_HEADLINE) }
-                            p class="sheet-source" { (SAMPLE_SOURCE_LINE) }
-                            div class="question-card" {
-                                p class="question-label" { "Question for my oncologist" }
-                                p class="question-text" { (SAMPLE_QUESTION) }
-                                p class="question-meta" {
-                                    span { "Stays privately on this device" }
-                                    span class="question-count" { "92/280" }
-                                }
+                        p class="slip-intro" { (APP_VISIT_PREP_INTRO) }
+                        div class="slip-entry" {
+                            p class="slip-badge" { (SAMPLE_BADGE) }
+                            p class="slip-headline" { (SAMPLE_HEADLINE) }
+                            p class="slip-source" { (SAMPLE_SOURCE_LINE) }
+                        }
+                        figure class="slip-question" {
+                            figcaption class="question-label" { "Question for my oncologist" }
+                            blockquote class="question-text" {
+                                p { (SAMPLE_QUESTION) }
+                            }
+                            p class="question-meta" {
+                                span { "Stays privately on this device" }
+                                span class="question-count" { "92/280" }
                             }
                         }
-                        p class="sheet-share" { "Share / Print visit list" }
+                        p class="slip-share" { "Share / Print visit list" }
                     }
                     details class="export-preview" {
                         summary { "See the plain-text visit list" }
@@ -627,66 +757,72 @@ pub fn render_home_page(assets: &PublicAssetUrls) -> String {
             }
         }
 
-        section class="feature feature-verify" aria-labelledby="verification-heading" {
-            div class="feature-intro" {
-                p class="eyebrow" { "Verification and privacy" }
-                h2 id="verification-heading" { "From public record to your chair, in four checked steps" }
-                p class="feature-lead" {
-                    "Every story travels the same audited path. The app on your device only ever reads the finished, public edition."
+        section class="band band-forest" aria-labelledby="verification-heading" {
+            div class="wrap" {
+                div class="section-head" {
+                    p class="kicker" { "Verification and privacy" }
+                    h2 id="verification-heading" { "From public record to your chair, in four checked steps" }
+                    p class="section-lead" {
+                        "Every story travels the same audited path. The app on your device only ever reads the finished, public edition."
+                    }
                 }
-            }
 
-            ol class="pipeline" {
-                li class="pipeline-step" {
-                    span class="step-number" aria-hidden="true" { "1" }
-                    h3 { "26 public sources" }
-                    p { "FDA and openFDA, PubMed and Europe PMC, ClinicalTrials.gov, EMA, UK MHRA, Health Canada, NCI, ESMO, and MASCC. Animal-only studies, press wires, and paywall teasers are filtered out first." }
+                ol class="pipeline" {
+                    li class="pipeline-step" {
+                        span class="step-number" aria-hidden="true" { "01" }
+                        h3 { "26 public sources" }
+                        p { "FDA and openFDA, PubMed and Europe PMC, ClinicalTrials.gov, EMA, UK MHRA, Health Canada, NCI, ESMO, and MASCC. Animal-only studies, press wires, and paywall teasers are filtered out first." }
+                    }
+                    li class="pipeline-step" {
+                        span class="step-number" aria-hidden="true" { "02" }
+                        h3 { "Deterministic Rust checks" }
+                        p { "Code grounds every number, hazard ratio, and survival claim in the source text, keeps progression and survival results apart, checks retractions and trial status, and rejects hype words." }
+                    }
+                    li class="pipeline-step" {
+                        span class="step-number" aria-hidden="true" { "03" }
+                        h3 { "Human editor sign-off" }
+                        p { "An allowlisted editor signed in with a second-factor authenticator code reviews the primary source and approves each story. Nothing publishes automatically." }
+                    }
+                    li class="pipeline-step" {
+                        span class="step-number" aria-hidden="true" { "04" }
+                        h3 { "One quiet request" }
+                        p { "Your app fetches the edition with a single unparameterized request that is identical for every reader. Filters, saves, nods, and notes stay on the device." }
+                    }
                 }
-                li class="pipeline-step" {
-                    span class="step-number" aria-hidden="true" { "2" }
-                    h3 { "Deterministic Rust checks" }
-                    p { "Code grounds every number, hazard ratio, and survival claim in the source text, keeps progression and survival results apart, checks retractions and trial status, and rejects hype words." }
-                }
-                li class="pipeline-step" {
-                    span class="step-number" aria-hidden="true" { "3" }
-                    h3 { "Human editor sign-off" }
-                    p { "An allowlisted editor signed in with a second-factor authenticator code reviews the primary source and approves each story. Nothing publishes automatically." }
-                }
-                li class="pipeline-step" {
-                    span class="step-number" aria-hidden="true" { "4" }
-                    h3 { "One quiet request" }
-                    p { "Your app fetches the edition with a single unparameterized request that is identical for every reader. Filters, saves, nods, and notes stay on the device." }
-                }
-            }
 
-            div class="privacy-band" {
-                div class="privacy-label" {
-                    p class="privacy-label-kicker" { "Built for Apple's App Privacy label" }
-                    p class="privacy-label-title" { "Data Not Collected" }
-                    p class="privacy-label-detail" { "No tracking. No accounts. No analytics, ad, or crash SDKs." }
+                div class="privacy-band" {
+                    div class="privacy-label" {
+                        p class="privacy-label-kicker" { "Built for Apple's App Privacy label" }
+                        p class="privacy-label-title" { "Data Not Collected" }
+                        p class="privacy-label-detail" { "No tracking. No accounts. No analytics, ad, or crash SDKs." }
+                    }
+                    div class="privacy-request" {
+                        p class="privacy-request-label" { "The only request the app makes for stories" }
+                        code class="request-line" { "GET /rest/v1/published_stories?order=edition_date.desc,published_at.desc&limit=360" }
+                        p class="privacy-request-note" { "No cancer type, saved story, search, or device identifier is ever attached." }
+                    }
                 }
-                div class="privacy-request" {
-                    p class="privacy-request-label" { "The only request the app makes for stories" }
-                    code class="request-line" { "GET /rest/v1/published_stories?order=edition_date.desc,published_at.desc&limit=360" }
-                    p class="privacy-request-note" { "No cancer type, saved story, search, or device identifier is ever attached." }
-                }
-            }
 
-            div class="link-row" {
-                a href="/editorial-standards" class="btn-link btn-primary" { "Read the Editorial Standards" }
-                a href="/privacy" class="btn-link" { "Read the Privacy Policy" }
-                a href=(PUBLIC_SOURCE_REPOSITORY_URL) class="btn-link" { "Inspect the open-source code" }
+                div class="link-row" {
+                    a href="/editorial-standards" class="btn-link btn-primary" { "Read the Editorial Standards" }
+                    a href="/privacy" class="btn-link" { "Read the Privacy Policy" }
+                    a href=(PUBLIC_SOURCE_REPOSITORY_URL) class="btn-link" { "Inspect the open-source code" }
+                }
             }
         }
 
-        (medical_disclaimer_callout("medical-disclaimer-heading"))
-
-        section class="contact-band" aria-labelledby="contact-heading" {
-            h2 id="contact-heading" { "Editorial support and corrections" }
-            p {
-                "For reader support, accessibility feedback, source questions, or correction requests, write to the editorial desk at "
-                a href=(mailto) { (CANONICAL_EDITORIAL_EMAIL) }
-                ". Please leave out any personal health information."
+        section class="band band-support" aria-labelledby="contact-heading" {
+            div class="wrap support-layout" {
+                div class="contact-band" {
+                    p class="kicker" { "Reader support" }
+                    h2 id="contact-heading" { "Editorial support and corrections" }
+                    p {
+                        "For reader support, accessibility feedback, source questions, or correction requests, write to the editorial desk at "
+                        a href=(mailto) { (CANONICAL_EDITORIAL_EMAIL) }
+                        ". Please leave out any personal health information."
+                    }
+                }
+                (medical_disclaimer_callout("medical-disclaimer-heading"))
             }
         }
     };
@@ -704,7 +840,7 @@ pub fn render_home_page(assets: &PublicAssetUrls) -> String {
 fn document_hero(eyebrow: &str, title: &str, lead: Markup, meta: Option<Markup>) -> Markup {
     html! {
         header class="doc-hero" {
-            p class="eyebrow" { (eyebrow) }
+            p class="kicker" { (eyebrow) }
             h1 id="main-content" tabindex="-1" { (title) }
             @if let Some(meta) = meta {
                 p class="meta-note" { (meta) }
@@ -1005,22 +1141,22 @@ pub fn render_editorial_standards_page(assets: &PublicAssetUrls) -> String {
 
         ol class="pipeline pipeline-compact" aria-label="Verification stages" {
             li class="pipeline-step" {
-                span class="step-number" aria-hidden="true" { "1" }
+                span class="step-number" aria-hidden="true" { "01" }
                 h3 { "Tiered public sources" }
                 p { "Regulators, peer-reviewed journals, trial registries, and oncology societies." }
             }
             li class="pipeline-step" {
-                span class="step-number" aria-hidden="true" { "2" }
+                span class="step-number" aria-hidden="true" { "02" }
                 h3 { "Hard exclusions" }
                 p { "Animal-only, press-wire, paywall-teaser, and promotional items are removed." }
             }
             li class="pipeline-step" {
-                span class="step-number" aria-hidden="true" { "3" }
+                span class="step-number" aria-hidden="true" { "03" }
                 h3 { "Code checks and human sign-off" }
                 p { "Deterministic numeric grounding, a rubric gate, and an editor's approval." }
             }
             li class="pipeline-step" {
-                span class="step-number" aria-hidden="true" { "4" }
+                span class="step-number" aria-hidden="true" { "04" }
                 h3 { "Ongoing monitoring" }
                 p { "Retraction sweeps, source liveness checks, and dated corrections." }
             }

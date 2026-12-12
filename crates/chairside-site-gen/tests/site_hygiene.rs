@@ -449,6 +449,9 @@ fn templates_are_the_sole_public_html_source_and_home_preview_is_zero_js()
     let path = out.path().join("index.html");
     let home = fs::read_to_string(&path).map_err(|source| SiteGenError::Io { path, source })?;
     for required in [
+        "<meta name=\"color-scheme\" content=\"light\">",
+        "<meta name=\"theme-color\" media=\"(prefers-color-scheme: dark)\" content=\"#1A1715\">",
+        "class=\"stage-mat\"",
         "name=\"preview-palette\"",
         "name=\"preview-scale\"",
         "name=\"preview-hand\"",
