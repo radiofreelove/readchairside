@@ -45,7 +45,7 @@ flowchart LR
 
 | Hop | Data sent | Data received | Identifiers |
 | --- | --- | --- | --- |
-| 1 | Fixed URL, `apikey` and `Authorization: Bearer <anon key>` headers | Up to 360 clear published stories, 23 columns | None; ephemeral session, no cookies |
+| 1 | Fixed URL, `apikey` header, plus `Authorization: Bearer <anon key>` for legacy JWT anon keys only | Up to 360 clear published stories, 23 columns | None; ephemeral session, no cookies |
 | 2 | Static `GET` | HTML and CSS | None; zero JavaScript |
 | 3 | Static `GET` | Workbench HTML, CSS, JS, `config.js` | None |
 | 4 | Editor email, OTP, TOTP code | GoTrue session | Editor account |
@@ -68,7 +68,7 @@ pub const PUBLISHED_STORIES_FEED_PATH_AND_QUERY: &str =
     "/rest/v1/published_stories?order=edition_date.desc,published_at.desc&limit=360";
 ```
 
-`build_published_stories_feed_request` returns a `FeedRequestSpec` with that URL, the `apikey` value, the `Authorization: Bearer` value, and `FEED_HTTP_TIMEOUT_SECONDS = 12`. The function takes the Supabase base URL and anon key only; it has no parameter through which a filter, saved ID, nod, search string, or device identifier could reach the URL or headers.
+`build_published_stories_feed_request` returns a `FeedRequestSpec` with that URL, the `apikey` value, the `Authorization: Bearer` value (empty for opaque `sb_publishable_...` keys, which hosted PostgREST rejects as Bearer tokens, so `EditionClient` omits the header), and `FEED_HTTP_TIMEOUT_SECONDS = 12`. The function takes the Supabase base URL and anon key only; it has no parameter through which a filter, saved ID, nod, search string, or device identifier could reach the URL or headers.
 
 [`EditionClient.swift`](../ios/ChairsideApp/Core/EditionClient.swift) sends it with an ephemeral `URLSession`: `httpCookieAcceptPolicy = .never`, `httpShouldSetCookies = false`, `httpCookieStorage = nil`, `urlCache = nil`, `urlCredentialStorage = nil`, and `reloadIgnoringLocalAndRemoteCacheData`. It rejects any non-`https` URL before sending.
 

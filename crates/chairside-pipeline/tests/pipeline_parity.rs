@@ -2416,3 +2416,89 @@ fn cli_binary_help_and_offline_vet_dry_run_execute_cleanly() -> TestResult {
 
     Ok(())
 }
+
+// ============================================================================================
+// Supabase opaque `sb_secret_` / `sb_publishable_` keys travel on `apikey` only
+// ============================================================================================
+
+fn recorded_header<'r>(req: &'r HttpRequest, name: &str) -> Option<&'r str> {
+    req.headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(name))
+        .map(|(_, v)| v.as_str())
+}
+
+#[tokio::test]
+async fn opaque_sb_keys_send_apikey_only_while_legacy_jwt_keys_also_send_bearer() -> TestResult {
+    let legacy_jwt = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJyb2xlIjoic2VydmljZV9yb2xlIn0.sig";
+    let cases: [(&str, bool); 4] = [
+        ("sb_secret_pipeline_test_key", true),
+        ("SB_SECRET_Upper_Case_Key", true),
+        ("sb_publishable_pipeline_test_key", true),
+        (legacy_jwt, false),
+    ];
+
+    for (key, opaque) in cases {
+        let transport = Arc::new(MockHttpTransport::new().with_fallback(|req| {
+            Ok(MockHttpTransport::ok_response(
+                &req.url,
+                "application/json",
+                "[]",
+            ))
+        }));
+        let client = SupabaseRestClient::new(
+            SupabaseConfig {
+                url: String::from("https://project.supabase.co"),
+                service_role_key: key.to_owned(),
+                anon_key: None,
+            },
+            transport.clone(),
+            false,
+        )?;
+
+        let _ = client.select_raw("sources", "select=id").await?;
+        let _ = client
+            .insert_raw(
+                "raw_candidates",
+                json!([{"id": "x"}]),
+                InsertOptions::default(),
+            )
+            .await?;
+        let _ = client
+            .update_raw("stories", "id=eq.y", json!({"status": "archived"}))
+            .await?;
+        let _ = client
+            .rpc_raw("purge_expired_raw_candidate_texts", json!({}))
+            .await?;
+
+        let requests = transport.recorded_requests();
+        assert_eq!(
+            requests.len(),
+            4,
+            "every call reaches the transport for {key}"
+        );
+        for req in &requests {
+            assert_eq!(recorded_header(req, "apikey"), Some(key));
+            let bearer_count = req
+                .headers
+                .iter()
+                .filter(|(k, _)| k.eq_ignore_ascii_case("authorization"))
+                .count();
+            if opaque {
+                assert_eq!(
+                    bearer_count, 0,
+                    "opaque key {key} must never be sent as Authorization: Bearer ({})",
+                    req.url
+                );
+            } else {
+                assert_eq!(bearer_count, 1);
+                assert_eq!(
+                    recorded_header(req, "Authorization"),
+                    Some(format!("Bearer {key}").as_str())
+                );
+            }
+        }
+    }
+
+    Ok(())
+}

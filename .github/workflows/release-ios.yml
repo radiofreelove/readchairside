@@ -2,7 +2,17 @@ name: Release iOS
 
 # Builds the native SwiftUI Chairside app (com.readchairside.app) from ios/project.yml, archives it
 # with the Rust ChairsideCore.xcframework, exports a signed App Store Connect IPA, and uploads it to
-# TestFlight. Only the public Supabase anon key is injected; the service-role key is never used here.
+# TestFlight. Only the public Supabase anon key (legacy `eyJ...` JWT or opaque `sb_publishable_...`)
+# is injected; the service-role / `sb_secret_...` key is never used here.
+#
+# Signing (no Mac required):
+#   * Automatic (default): an `Admin` App Store Connect API `.p8` key lets xcodebuild create and
+#     manage signing assets in the cloud (`-allowProvisioningUpdates -authenticationKey...`). The
+#     temporary development certificate Xcode creates on this ephemeral runner is revoked in the
+#     `if: always()` cleanup step, so repeated runs never hit Apple's certificate limit.
+#   * Manual (optional override): when APPLE_DISTRIBUTION_CERTIFICATE_BASE64,
+#     APPLE_DISTRIBUTION_CERTIFICATE_PASSWORD and APPLE_PROVISIONING_PROFILE_BASE64 are ALL set,
+#     the original `.p12` + provisioning-profile Manual flow runs unchanged.
 
 on:
   workflow_dispatch:
@@ -64,15 +74,34 @@ jobs:
             APP_STORE_CONNECT_KEY_ID \
             APP_STORE_CONNECT_ISSUER_ID \
             APP_STORE_CONNECT_PRIVATE_KEY \
-            APPLE_TEAM_ID \
-            APPLE_DISTRIBUTION_CERTIFICATE_BASE64 \
-            APPLE_DISTRIBUTION_CERTIFICATE_PASSWORD \
-            APPLE_PROVISIONING_PROFILE_BASE64; do
+            APPLE_TEAM_ID; do
             if [ -z "${!var:-}" ]; then
               echo "ERROR: Required GitHub Secret $var is missing." >&2
               exit 1
             fi
           done
+
+          # The three manual signing secrets are optional, but all-or-nothing.
+          MANUAL_COUNT=0
+          for var in \
+            APPLE_DISTRIBUTION_CERTIFICATE_BASE64 \
+            APPLE_DISTRIBUTION_CERTIFICATE_PASSWORD \
+            APPLE_PROVISIONING_PROFILE_BASE64; do
+            if [ -n "${!var:-}" ]; then
+              MANUAL_COUNT=$((MANUAL_COUNT + 1))
+            fi
+          done
+          if [ "$MANUAL_COUNT" -eq 3 ]; then
+            SIGNING_MODE=manual
+          elif [ "$MANUAL_COUNT" -eq 0 ]; then
+            SIGNING_MODE=automatic
+          else
+            echo "ERROR: Set all three of APPLE_DISTRIBUTION_CERTIFICATE_BASE64, APPLE_DISTRIBUTION_CERTIFICATE_PASSWORD and APPLE_PROVISIONING_PROFILE_BASE64 for manual signing, or none of them for automatic App Store Connect API signing." >&2
+            exit 1
+          fi
+          echo "SIGNING_MODE=${SIGNING_MODE}" >> "$GITHUB_ENV"
+          echo "Signing mode: ${SIGNING_MODE}"
+
           case "$SUPABASE_URL" in
             https://*) ;;
             *)
@@ -98,7 +127,33 @@ jobs:
           echo "BUILD_NUMBER=${BUILD_NUMBER}" >> "$GITHUB_ENV"
           echo "TestFlight build number: ${BUILD_NUMBER}"
 
-      - name: Configure ephemeral keychain, signing certificate, and provisioning profile
+      - name: Materialize App Store Connect API key
+        env:
+          APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+          APP_STORE_CONNECT_PRIVATE_KEY: ${{ secrets.APP_STORE_CONNECT_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          # altool and xcodebuild both read AuthKey_<KEY_ID>.p8 from this directory.
+          KEY_DIR="$HOME/.appstoreconnect/private_keys"
+          mkdir -p "$KEY_DIR"
+          chmod 700 "$KEY_DIR"
+          KEY_FILE="$KEY_DIR/AuthKey_${APP_STORE_CONNECT_KEY_ID}.p8"
+
+          python3 -I - "$KEY_FILE" <<'PY'
+          import base64, os, pathlib, sys
+          raw = os.environ["APP_STORE_CONNECT_PRIVATE_KEY"].strip()
+          if "BEGIN PRIVATE KEY" not in raw:
+              raw = base64.b64decode(raw).decode("utf-8")
+          pathlib.Path(sys.argv[1]).write_text(raw.rstrip() + "\n", encoding="utf-8")
+          PY
+          chmod 600 "$KEY_FILE"
+          if ! openssl pkey -in "$KEY_FILE" -noout 2>/dev/null; then
+            echo "ERROR: APP_STORE_CONNECT_PRIVATE_KEY is not a readable .p8 private key (paste the whole file, or its base64)." >&2
+            exit 1
+          fi
+          echo "APP_STORE_CONNECT_KEY_FILE=${KEY_FILE}" >> "$GITHUB_ENV"
+
+      - name: Configure ephemeral keychain and signing (automatic API signing or manual .p12)
         env:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           APPLE_DISTRIBUTION_CERTIFICATE_BASE64: ${{ secrets.APPLE_DISTRIBUTION_CERTIFICATE_BASE64 }}
@@ -108,6 +163,41 @@ jobs:
           set -euo pipefail
           KEYCHAIN_PATH="${{ runner.temp }}/chairside-build.keychain-db"
           KEYCHAIN_PASSWORD="$(openssl rand -hex 24)"
+
+          # Always: a fresh, unlocked default user keychain so xcodebuild can store transient
+          # signing keys (automatic) or the imported .p12 identity (manual) during this run.
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security list-keychains -d user -s "$KEYCHAIN_PATH" login.keychain-db
+          security default-keychain -d user -s "$KEYCHAIN_PATH"
+          echo "KEYCHAIN_PATH=${KEYCHAIN_PATH}" >> "$GITHUB_ENV"
+
+          if [ "$SIGNING_MODE" = "automatic" ]; then
+            # Included by ios/Config/Chairside.xcconfig (`#include? "Signing.xcconfig"`) and git-ignored.
+            cat > ios/Config/Signing.xcconfig <<EOF
+          DEVELOPMENT_TEAM = ${APPLE_TEAM_ID}
+          CODE_SIGN_STYLE = Automatic
+          EOF
+
+            python3 -I - "$APPLE_TEAM_ID" "${{ runner.temp }}/ExportOptions.plist" <<'PY'
+          import pathlib, plistlib, sys
+          team_id, out_path = sys.argv[1], sys.argv[2]
+          payload = {
+              "destination": "export",
+              "manageAppVersionAndBuildNumber": False,
+              "method": "app-store-connect",
+              "signingStyle": "automatic",
+              "stripSwiftSymbols": True,
+              "teamID": team_id,
+              "uploadSymbols": True,
+          }
+          pathlib.Path(out_path).write_bytes(plistlib.dumps(payload))
+          PY
+            echo "Automatic App Store Connect API signing configured for team ${APPLE_TEAM_ID}."
+            exit 0
+          fi
+
           CERT_PATH="${{ runner.temp }}/dist-cert.p12"
           PROFILE_TMP="${{ runner.temp }}/dist.mobileprovision"
           PROFILE_PLIST="${{ runner.temp }}/profile.plist"
@@ -115,12 +205,8 @@ jobs:
           B64_INPUT="$APPLE_DISTRIBUTION_CERTIFICATE_BASE64" python3 -c 'import base64, os, sys; sys.stdout.buffer.write(base64.b64decode(os.environ["B64_INPUT"]))' > "$CERT_PATH"
           B64_INPUT="$APPLE_PROVISIONING_PROFILE_BASE64" python3 -c 'import base64, os, sys; sys.stdout.buffer.write(base64.b64decode(os.environ["B64_INPUT"]))' > "$PROFILE_TMP"
 
-          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
-          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
-          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
           security import "$CERT_PATH" -P "$APPLE_DISTRIBUTION_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
-          security list-keychains -d user -s "$KEYCHAIN_PATH" login.keychain-db
 
           security cms -D -i "$PROFILE_TMP" > "$PROFILE_PLIST"
           PROFILE_UUID="$(/usr/libexec/PlistBuddy -c 'Print :UUID' "$PROFILE_PLIST")"
@@ -188,13 +274,37 @@ jobs:
           ./tools/build_ios_xcframework.sh
           (cd ios && xcodegen generate --spec project.yml)
 
+      - name: Snapshot existing development certificates (automatic signing)
+        if: env.SIGNING_MODE == 'automatic'
+        env:
+          APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+          APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+        run: |
+          set -euo pipefail
+          # Records pre-existing development certificate IDs (and proves the API key works) so the
+          # cleanup step can revoke only the temporary certificate this runner creates.
+          python3 -I tools/asc_dev_certificates.py snapshot \
+            --out "${{ runner.temp }}/asc-dev-certificates-before.json"
+
       - name: Archive Release build
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+          APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+          APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
         run: |
           set -euo pipefail
+          SIGNING_ARGS=()
+          if [ "$SIGNING_MODE" = "automatic" ]; then
+            SIGNING_ARGS=(
+              -allowProvisioningUpdates
+              -authenticationKeyPath "$APP_STORE_CONNECT_KEY_FILE"
+              -authenticationKeyID "$APP_STORE_CONNECT_KEY_ID"
+              -authenticationKeyIssuerID "$APP_STORE_CONNECT_ISSUER_ID"
+            )
+          fi
           xcodebuild archive \
+            ${SIGNING_ARGS[@]+"${SIGNING_ARGS[@]}"} \
             -project ios/Chairside.xcodeproj \
             -scheme Chairside \
             -configuration Release \
@@ -230,9 +340,22 @@ jobs:
           echo "Marketing version: $(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP_PATH/Info.plist")"
 
       - name: Export signed App Store Connect IPA
+        env:
+          APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+          APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
         run: |
           set -euo pipefail
+          SIGNING_ARGS=()
+          if [ "$SIGNING_MODE" = "automatic" ]; then
+            SIGNING_ARGS=(
+              -allowProvisioningUpdates
+              -authenticationKeyPath "$APP_STORE_CONNECT_KEY_FILE"
+              -authenticationKeyID "$APP_STORE_CONNECT_KEY_ID"
+              -authenticationKeyIssuerID "$APP_STORE_CONNECT_ISSUER_ID"
+            )
+          fi
           xcodebuild -exportArchive \
+            ${SIGNING_ARGS[@]+"${SIGNING_ARGS[@]}"} \
             -archivePath "${{ runner.temp }}/Chairside.xcarchive" \
             -exportOptionsPlist "${{ runner.temp }}/ExportOptions.plist" \
             -exportPath ios/build/ipa
@@ -250,24 +373,12 @@ jobs:
         env:
           APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
           APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
-          APP_STORE_CONNECT_PRIVATE_KEY: ${{ secrets.APP_STORE_CONNECT_PRIVATE_KEY }}
         run: |
           set -euo pipefail
           IPA_PATH="$(find ios/build/ipa -maxdepth 1 -name '*.ipa' | head -n 1)"
           test -s "$IPA_PATH"
-
-          KEY_DIR="$HOME/.appstoreconnect/private_keys"
-          mkdir -p "$KEY_DIR"
-          KEY_FILE="$KEY_DIR/AuthKey_${APP_STORE_CONNECT_KEY_ID}.p8"
-
-          python3 - "$KEY_FILE" <<'PY'
-          import base64, os, pathlib, sys
-          raw = os.environ["APP_STORE_CONNECT_PRIVATE_KEY"].strip()
-          if "BEGIN PRIVATE KEY" not in raw:
-              raw = base64.b64decode(raw).decode("utf-8")
-          pathlib.Path(sys.argv[1]).write_text(raw.rstrip() + "\n", encoding="utf-8")
-          PY
-          chmod 600 "$KEY_FILE"
+          # AuthKey_<KEY_ID>.p8 was materialized under ~/.appstoreconnect/private_keys before archiving.
+          test -s "$APP_STORE_CONNECT_KEY_FILE"
 
           xcrun altool --upload-app \
             --type ios \
@@ -275,11 +386,26 @@ jobs:
             --apiKey "$APP_STORE_CONNECT_KEY_ID" \
             --apiIssuer "$APP_STORE_CONNECT_ISSUER_ID"
 
-      - name: Clean up ephemeral keychain, certificates, profile, signing config, and API key
+      - name: Clean up temporary development certificate, ephemeral keychain, profile, signing config, and API key
         if: always()
         env:
           APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+          APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
         run: |
+          CERT_CLEANUP_STATUS=0
+          SNAPSHOT="${{ runner.temp }}/asc-dev-certificates-before.json"
+          KEY_FILE="$HOME/.appstoreconnect/private_keys/AuthKey_${APP_STORE_CONNECT_KEY_ID}.p8"
+          # Must run before the keychain and API key are deleted: a new development certificate is
+          # revoked only if it was absent from the pre-run snapshot AND is held in this runner's keychain.
+          if [ "${SIGNING_MODE:-}" = "automatic" ] && [ -s "$SNAPSHOT" ] && [ -s "$KEY_FILE" ]; then
+            APP_STORE_CONNECT_KEY_FILE="$KEY_FILE" python3 -I tools/asc_dev_certificates.py cleanup \
+              --before "$SNAPSHOT" \
+              --keychain "${{ runner.temp }}/chairside-build.keychain-db" \
+              || CERT_CLEANUP_STATUS=$?
+          fi
+
+          security default-keychain -d user -s login.keychain-db || true
+          security list-keychains -d user -s login.keychain-db || true
           security delete-keychain "${{ runner.temp }}/chairside-build.keychain-db" || true
           rm -rf "${{ runner.temp }}/Chairside.xcarchive"
           rm -f "${{ runner.temp }}/dist-cert.p12" \
@@ -288,6 +414,11 @@ jobs:
                 "${{ runner.temp }}/ExportOptions.plist" \
                 "ios/Config/Signing.xcconfig" \
                 "$HOME/.appstoreconnect/private_keys/AuthKey_${APP_STORE_CONNECT_KEY_ID}.p8"
+          rm -f "$SNAPSHOT"
           if [ -n "${PROVISIONING_UUID:-}" ]; then
             rm -f "$HOME/Library/MobileDevice/Provisioning Profiles/${PROVISIONING_UUID}.mobileprovision"
+          fi
+          if [ "$CERT_CLEANUP_STATUS" -ne 0 ]; then
+            echo "ERROR: the temporary runner development certificate could not be revoked; see the log above." >&2
+            exit "$CERT_CLEANUP_STATUS"
           fi

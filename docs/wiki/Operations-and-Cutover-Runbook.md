@@ -9,7 +9,7 @@ Everything here can be done from an iPhone or iPad through the GitHub, Cloudflar
 | Chairside CI (`ci.yml`) | Push to `main`, pull requests | `rust-verify` (fmt, Clippy, wasm32 check, Rust tests, `dist_site --verify`, `worker-build`, UniFFI bindings, domain hygiene, iOS resource checks) and `ios-verify` on `macos-15` (XCFramework, XcodeGen, XCTest and XCUITest, single-image linkage, unsigned Release bundle checks) |
 | Chairside Cron Pipeline (`cron-pipeline.yml`) | Manual dispatch; schedules commented out until cutover | `ingest` every 6 hours, `vet` hourly at 20 past, `check-retractions` Sundays 04:00 UTC |
 | Deploy Cloudflare (`deploy-cloudflare.yml`) | Manual dispatch, `dry_run` defaults to true | Build, verify, deploy, smoke-test the site and Worker |
-| Release iOS (`release-ios.yml`) | Manual dispatch or a `v*` tag | Signed archive, bundle checks, TestFlight upload |
+| Release iOS (`release-ios.yml`) | Manual dispatch or a `v*` tag | Automatic App Store Connect API signing (or optional manual `.p12`), signed archive, bundle checks, TestFlight upload |
 | Sync Wiki (`sync-wiki.yml`) | Push to `main` touching `docs/wiki/**`; manual dispatch | Mirrors `docs/wiki/*.md` into this wiki |
 
 All workflows use `actions/checkout@v7`, which supports the SHA-256 object format used by the repository and the wiki.
@@ -26,9 +26,14 @@ All workflows use `actions/checkout@v7`, which supports the SHA-256 object forma
 | `LLM_PAID_ZERO_RETENTION` (optional) | Cron Pipeline `vet`; leave unset unless the model contract guarantees zero retention |
 | `NCBI_API_KEY` (optional) | `ingest`, `check-retractions` |
 | `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` | Deploy Cloudflare |
-| App Store Connect key, team ID, distribution certificate, provisioning profile | Release iOS |
+| App Store Connect API key (`APP_STORE_CONNECT_KEY_ID`, `APP_STORE_CONNECT_ISSUER_ID`, `APP_STORE_CONNECT_PRIVATE_KEY`, **Admin** role) and `APPLE_TEAM_ID` | Release iOS (required) |
+| `APPLE_DISTRIBUTION_CERTIFICATE_BASE64`, `APPLE_DISTRIBUTION_CERTIFICATE_PASSWORD`, `APPLE_PROVISIONING_PROFILE_BASE64` | Release iOS, optional manual signing override (all three or none) |
 
 Copy `GEMINI_API_KEY`, plus `GEMINI_MODEL` and `LLM_PAID_ZERO_RETENTION` if the legacy project set them, from the legacy Supabase Edge Function secrets into the `readchairside` GitHub Actions secrets. The cron preflight warns on `dry_run = true` dispatches that include `vet` when neither `GEMINI_API_KEY` nor `LLM_API_KEY` is set, and fails a live run that includes `vet`.
+
+Supabase's opaque `sb_publishable_...` and `sb_secret_...` API keys are supported alongside the legacy `eyJ...` JWT keys: put the publishable key in `SUPABASE_ANON_KEY` and the secret key in `SUPABASE_SERVICE_ROLE_KEY`. The pipeline, the Worker, and the iOS app send an `sb_*` key only on the `apikey` header, because hosted PostgREST and Auth answer `401` when one arrives as `Authorization: Bearer`; legacy JWT keys keep sending both headers. Never put an `sb_secret_...` key in `SUPABASE_ANON_KEY`.
+
+With an **Admin** App Store Connect API key, the `.p12` certificate and provisioning-profile secrets are optional: Release iOS signs automatically in the cloud, so no Mac is needed. It revokes only the temporary development certificate its own runner created, never a pre-existing or distribution certificate. Apple generally needs at least one registered iPhone or iPad before it issues the development profile used for the archive; the workflow warns when none is registered.
 
 The service-role key never goes into `ios/`, an xcconfig, `Info.plist`, the iOS release workflow, or the Deploy Cloudflare workflow.
 
@@ -61,7 +66,7 @@ After three failed vet attempts a candidate becomes `vet_failed` and leaves the 
 
 ## Releases
 
-- **iOS:** with CI green, run **Release iOS**. It checks the `https://` Supabase URL and anon key, archives, confirms there is no `sample_edition.json` and the privacy manifest is present, uploads to TestFlight, and deletes the ephemeral keychain and signing files. Keep the App Privacy answer at **Data Not Collected**.
+- **iOS:** with CI green, run **Release iOS**. It checks the `https://` Supabase URL and anon key, chooses automatic API signing or the manual `.p12` override, archives, confirms there is no `sample_edition.json` and the privacy manifest is present, uploads to TestFlight, and deletes the ephemeral keychain and signing files. Keep the App Privacy answer at **Data Not Collected**.
 - **Website and Worker:** run **Deploy Cloudflare** with `dry_run = true`, then `false`. Roll back from the Cloudflare dashboard (Workers and Pages, `readchairside`, Deployments). See [Web Showcase and Cloudflare Worker](Web-Showcase-and-Cloudflare-Worker).
 
 ## Publishing this wiki

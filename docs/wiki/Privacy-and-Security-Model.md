@@ -12,6 +12,8 @@ apikey: <anon key>
 Authorization: Bearer <anon key>
 ```
 
+The `Authorization` line is sent only for a legacy `eyJ...` JWT anon key. With an opaque `sb_publishable_...` key the request carries `apikey` alone, because hosted PostgREST rejects that key as a Bearer token.
+
 - The path and query are a compile-time constant in `chairside-core`. The function that builds the request takes only the base URL and anon key, so there is no parameter through which a filter, saved ID, or device identifier could be added.
 - The `URLSession` is ephemeral, accepts no cookies, has no URL cache and no credential storage, and rejects any non-HTTPS URL.
 - There is no analytics SDK, crash reporter, advertising ID, push service, or WebSocket client.

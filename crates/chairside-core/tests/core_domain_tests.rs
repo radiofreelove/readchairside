@@ -249,6 +249,39 @@ fn zero_pii_endpoint_release_fail_fast_and_safe_url_rules_hold() {
         assert_eq!(req.timeout_seconds, 12);
     }
 
+    // Legacy JWT anon keys keep `apikey` + `Authorization: Bearer`.
+    let legacy_jwt = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJyb2xlIjoiYW5vbiJ9.sig";
+    let legacy =
+        build_published_stories_feed_request("https://example.supabase.co", legacy_jwt, true);
+    assert!(legacy.is_ok());
+    if let Ok(req) = legacy {
+        assert_eq!(req.apikey_header, legacy_jwt);
+        assert_eq!(req.authorization_header, format!("Bearer {legacy_jwt}"));
+    }
+
+    // Opaque `sb_publishable_` / `sb_secret_` keys travel on `apikey` only (empty Authorization).
+    for opaque_key in [
+        "sb_publishable_reader_test_key",
+        "SB_PUBLISHABLE_Mixed_Case_Key",
+        "sb_secret_should_never_be_bearer",
+    ] {
+        let opaque = build_published_stories_feed_request(
+            "https://example.supabase.co",
+            &format!("  {opaque_key}\n"),
+            true,
+        );
+        assert!(opaque.is_ok(), "{opaque_key} must build a valid spec");
+        if let Ok(req) = opaque {
+            assert_eq!(
+                req.url,
+                "https://example.supabase.co/rest/v1/published_stories?order=edition_date.desc,published_at.desc&limit=360"
+            );
+            assert_eq!(req.apikey_header, opaque_key);
+            assert_eq!(req.authorization_header, "");
+            assert!(!req.authorization_header.contains("Bearer"));
+        }
+    }
+
     assert!(matches!(
         build_published_stories_feed_request("", "", true),
         Err(ChairsideCoreError::InvalidReleaseConfig { .. })

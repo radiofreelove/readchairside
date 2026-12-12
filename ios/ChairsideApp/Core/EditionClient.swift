@@ -10,8 +10,11 @@ enum EditionClientError: Error, Equatable, Sendable {
 /// Zero-PII edition client.
 ///
 /// Issues exactly one unparameterized `GET <SUPABASE_URL>/rest/v1/published_stories?order=edition_date.desc,published_at.desc&limit=360`
-/// (built and locked by `chairside-core`) with only the `apikey` and `Authorization: Bearer <anon key>`
-/// headers. Filters, saved IDs, nods, questions, and device identifiers never leave the device.
+/// (built and locked by `chairside-core`) with only the `apikey` header, plus `Authorization: Bearer <anon key>`
+/// for legacy JWT anon keys. Opaque `sb_publishable_...` keys are not JWTs (hosted PostgREST answers
+/// `401` when they arrive as Bearer tokens), so `chairside-core` leaves `authorizationHeader` empty
+/// and no `Authorization` header is sent. Filters, saved IDs, nods, questions, and device identifiers
+/// never leave the device.
 /// The ephemeral session keeps zero cookies, zero persistent HTTP cache, and zero credentials.
 struct EditionClient: Sendable {
     private let session: URLSession
@@ -29,7 +32,8 @@ struct EditionClient: Sendable {
         session = URLSession(configuration: configuration)
     }
 
-    func fetchPublishedStories(_ spec: FeedRequestSpec) async throws -> String {
+    /// Builds the single locked `URLRequest` for `spec` without touching the network.
+    static func makeRequest(_ spec: FeedRequestSpec) throws -> URLRequest {
         guard let url = URL(string: spec.url), url.scheme?.lowercased() == "https" else {
             throw EditionClientError.invalidURL
         }
@@ -41,7 +45,14 @@ struct EditionClient: Sendable {
         request.httpMethod = "GET"
         request.httpShouldHandleCookies = false
         request.setValue(spec.apikeyHeader, forHTTPHeaderField: "apikey")
-        request.setValue(spec.authorizationHeader, forHTTPHeaderField: "Authorization")
+        if !spec.authorizationHeader.isEmpty {
+            request.setValue(spec.authorizationHeader, forHTTPHeaderField: "Authorization")
+        }
+        return request
+    }
+
+    func fetchPublishedStories(_ spec: FeedRequestSpec) async throws -> String {
+        let request = try Self.makeRequest(spec)
 
         let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse else {

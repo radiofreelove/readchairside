@@ -40,6 +40,28 @@ pub const SUPPORTIVE_CARE_RESERVE: usize = 2;
 /// Single unparameterized PostgREST fetch limit against `public.published_stories`.
 pub const FEED_FETCH_LIMIT: usize = 360;
 
+/// Opaque (non-JWT) Supabase API key prefixes: `sb_publishable_...` (client) and `sb_secret_...`
+/// (server). Hosted PostgREST and GoTrue reject these with `HTTP 401` when sent as
+/// `Authorization: Bearer`, so they travel strictly on the `apikey` header.
+pub const OPAQUE_SUPABASE_API_KEY_PREFIXES: [&str; 2] = ["sb_publishable_", "sb_secret_"];
+
+/// Returns `true` when `key` (after trimming surrounding whitespace) is one of Supabase's opaque
+/// non-JWT `sb_publishable_` / `sb_secret_` API keys (ASCII case-insensitive prefix match).
+///
+/// Callers must send such keys only on the `apikey` header and never as
+/// `Authorization: Bearer <key>`. Legacy `eyJ...` JWT anon / service-role keys return `false`
+/// and continue to send both `apikey` and `Authorization: Bearer`.
+#[must_use]
+pub fn is_opaque_supabase_api_key(key: &str) -> bool {
+    let trimmed = key.trim().as_bytes();
+    OPAQUE_SUPABASE_API_KEY_PREFIXES.iter().any(|prefix| {
+        let prefix = prefix.as_bytes();
+        trimmed
+            .get(..prefix.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
+    })
+}
+
 /// Locked hard-fail identifier for the `$0` free-tier closed-access copyright guard.
 pub const FREE_TIER_MANUAL_DRAFT_REASON: &str = "free_tier_closed_access_manual_draft";
 
@@ -69,6 +91,23 @@ mod tests {
 
     const SAMPLE_EDITION_JSON: &str = include_str!("../../../assets/fixtures/sample_edition.json");
     const CLINICAL_TERMS_JSON: &str = include_str!("../../../assets/clinical/clinical_terms.json");
+
+    #[test]
+    fn opaque_supabase_api_keys_are_detected_case_insensitively() {
+        assert!(is_opaque_supabase_api_key("sb_publishable_abc123"));
+        assert!(is_opaque_supabase_api_key("sb_secret_abc123"));
+        assert!(is_opaque_supabase_api_key("  SB_Publishable_abc123\n"));
+        assert!(is_opaque_supabase_api_key("SB_SECRET_abc123"));
+        assert!(is_opaque_supabase_api_key("sb_publishable_"));
+        assert!(is_opaque_supabase_api_key("sb_secret_"));
+        assert!(!is_opaque_supabase_api_key(
+            "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJyb2xlIjoiYW5vbiJ9.sig"
+        ));
+        assert!(!is_opaque_supabase_api_key("sb_other_abc123"));
+        assert!(!is_opaque_supabase_api_key("xsb_secret_abc123"));
+        assert!(!is_opaque_supabase_api_key(""));
+        assert!(!is_opaque_supabase_api_key("sb_publishabl"));
+    }
 
     #[test]
     fn canonical_identifiers_and_caps_are_locked() {

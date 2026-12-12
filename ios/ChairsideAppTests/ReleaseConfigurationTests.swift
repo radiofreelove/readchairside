@@ -56,6 +56,40 @@ final class ReleaseConfigurationTests: XCTestCase {
         XCTAssertEqual(spec.authorizationHeader, "Bearer anon-test-key")
     }
 
+    func testLegacyJWTAnonKeySendsApikeyAndBearerAuthorization() throws {
+        // JWT-shaped but too short to trip the verify_ios_resources.py committed-key guard.
+        let legacyKey = "eyJhbGciOiJIUzI1NiJ9.e30.sig"
+        let spec = try AppConfiguration.validateFeedRequest(
+            supabaseURL: "https://example.supabase.co",
+            supabaseAnonKey: legacyKey,
+            isReleaseBuild: true
+        ).get()
+        XCTAssertEqual(spec.authorizationHeader, "Bearer \(legacyKey)")
+
+        let request = try EditionClient.makeRequest(spec)
+        XCTAssertEqual(request.httpMethod, "GET")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "apikey"), legacyKey)
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer \(legacyKey)")
+    }
+
+    func testOpaqueSupabaseKeysSendApikeyOnlyWithNoAuthorizationHeader() throws {
+        for key in ["sb_publishable_test_key_123", "SB_Publishable_Mixed_Case", "sb_secret_test_key_456"] {
+            let spec = try AppConfiguration.validateFeedRequest(
+                supabaseURL: "https://example.supabase.co",
+                supabaseAnonKey: key,
+                isReleaseBuild: true
+            ).get()
+            XCTAssertTrue(spec.url.hasSuffix(lockedPathAndQuery), spec.url)
+            XCTAssertEqual(spec.apikeyHeader, key)
+            XCTAssertEqual(spec.authorizationHeader, "", "opaque key \(key) must never become a Bearer token")
+
+            let request = try EditionClient.makeRequest(spec)
+            XCTAssertEqual(request.value(forHTTPHeaderField: "apikey"), key)
+            XCTAssertNil(request.value(forHTTPHeaderField: "Authorization"), key)
+            XCTAssertEqual(request.allHTTPHeaderFields?.keys.sorted(), ["apikey"])
+        }
+    }
+
     @MainActor
     func testMisconfiguredReleaseStoreShowsHonestStateAndNoSampleEdition() async throws {
         let suiteName = "chairside-release-\(UUID().uuidString)"

@@ -10,6 +10,7 @@ use chairside_types::{
     ALL_CANCER_ADVANCES_FILTER, ApprovalPathway, CANCER_TAG_LABELS, CANONICAL_EDITORIAL_EMAIL,
     CANONICAL_IOS_BUNDLE_ID, CANONICAL_PUBLIC_ORIGIN, CancerTag, EditorialStatus, EvidenceStage,
     FEED_FETCH_LIMIT, Jurisdiction, RetractionStatus, SAVED_STORIES_FILTER, SESSION_CAP,
+    is_opaque_supabase_api_key,
 };
 use serde::{Deserialize, Serialize};
 
@@ -827,7 +828,8 @@ pub fn normalize_supabase_base_url(raw_url: &str) -> String {
 }
 
 /// Builds the single unparameterized PostgREST request specification against `public.published_stories`
-/// (`limit=360`), failing fast when `SUPABASE_URL` (`https://`) or `SUPABASE_ANON_KEY` is missing or invalid.
+/// (`limit=360`). Legacy JWT anon keys yield `Authorization: Bearer <key>`; opaque
+/// `sb_publishable_` / `sb_secret_` keys yield an empty `authorization_header`. Fails fast when `SUPABASE_URL` (`https://`) or `SUPABASE_ANON_KEY` is missing or invalid.
 #[uniffi::export]
 pub fn build_published_stories_feed_request(
     supabase_url: &str,
@@ -848,10 +850,18 @@ pub fn build_published_stories_feed_request(
             ),
         });
     }
+    // Opaque `sb_publishable_...` / `sb_secret_...` keys are not JWTs: hosted PostgREST returns
+    // `HTTP 401` when they arrive as `Authorization: Bearer`, so they travel on `apikey` only and
+    // `authorization_header` stays empty (the Swift client then omits the header entirely).
+    let authorization_header = if is_opaque_supabase_api_key(trimmed_key) {
+        String::new()
+    } else {
+        format!("Bearer {trimmed_key}")
+    };
     Ok(FeedRequestSpec {
         url: format!("{normalized_base}{PUBLISHED_STORIES_FEED_PATH_AND_QUERY}"),
         apikey_header: String::from(trimmed_key),
-        authorization_header: format!("Bearer {trimmed_key}"),
+        authorization_header,
         timeout_seconds: FEED_HTTP_TIMEOUT_SECONDS,
     })
 }

@@ -6,6 +6,7 @@
 
 use std::collections::BTreeMap;
 
+use chairside_types::is_opaque_supabase_api_key;
 use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -221,12 +222,18 @@ impl<'t> SupabaseHttpsBackend<'t> {
         self.config.url.trim_end_matches('/')
     }
 
+    /// Attaches service-role PostgREST / RPC credentials: `apikey` always, plus
+    /// `Authorization: Bearer <service_role_key>` only for legacy JWT keys. Opaque `sb_secret_...`
+    /// keys are rejected by hosted PostgREST with `HTTP 401` when sent as Bearer tokens.
     fn attach_service_headers(&self, req: OutboundHttpRequest) -> OutboundHttpRequest {
-        req.with_header("apikey", self.config.service_role_key.clone())
-            .with_header(
+        let mut decorated = req.with_header("apikey", self.config.service_role_key.clone());
+        if !is_opaque_supabase_api_key(&self.config.service_role_key) {
+            decorated = decorated.with_header(
                 "Authorization",
                 format!("Bearer {}", self.config.service_role_key),
-            )
+            );
+        }
+        decorated
             .with_header("Content-Type", "application/json")
             .with_header("Accept", "application/json")
     }

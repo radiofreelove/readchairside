@@ -41,7 +41,7 @@ The Xcode project is generated from [`ios/project.yml`](../ios/project.yml) by X
 | Chairside CI | [`ci.yml`](../.github/workflows/ci.yml) | Push to `main`, pull requests | `rust-verify`: fmt, Clippy, wasm32 check, 93 Rust tests, `dist_site` build and verify, `worker-build`, UniFFI bindings check, domain hygiene, iOS resource checks. `ios-verify`: XCFramework, XcodeGen, XCTest and XCUITest on the most compact iPhone simulator, single-image linkage, unsigned Release bundle checks |
 | Chairside Cron Pipeline | [`cron-pipeline.yml`](../.github/workflows/cron-pipeline.yml) | Manual dispatch (`command`, `dry_run`); schedules commented out until cutover | `ingest` every 6 hours (`0 */6 * * *`), `vet` hourly at 20 past (`20 * * * *`), `check-retractions` Sundays 04:00 UTC (`0 4 * * 0`) |
 | Deploy Cloudflare | [`deploy-cloudflare.yml`](../.github/workflows/deploy-cloudflare.yml) | Manual dispatch (`dry_run`) | Rust gates, `dist_site` build with the exact Supabase origin, `wrangler deploy`, smoke tests |
-| Release iOS | [`release-ios.yml`](../.github/workflows/release-ios.yml) | Manual dispatch (`build_number`) or a `v*` tag | Ephemeral keychain, Rust gates, XcodeGen, signed archive, bundle checks, IPA export, TestFlight upload, cleanup |
+| Release iOS | [`release-ios.yml`](../.github/workflows/release-ios.yml) | Manual dispatch (`build_number`) or a `v*` tag | Ephemeral keychain, automatic App Store Connect API signing (or optional manual `.p12`), Rust gates, XcodeGen, signed archive, bundle checks, IPA export, TestFlight upload, cleanup |
 | Sync Wiki | [`sync-wiki.yml`](../.github/workflows/sync-wiki.yml) | Push to `main` touching `docs/wiki/**` or the workflow file; manual dispatch | Mirrors `docs/wiki/*.md` into `readchairside.wiki.git` |
 
 Every workflow checks out with `actions/checkout@v7`, which is required because the repository and its wiki use the SHA-256 Git object format.
@@ -62,7 +62,12 @@ Set these under Settings, Secrets and variables, Actions. The [cutover checklist
 | `LLM_PAID_ZERO_RETENTION` (optional) | Cron Pipeline `vet`; leave unset unless the model contract guarantees zero retention |
 | `NCBI_API_KEY` (optional) | Cron Pipeline `ingest` and `check-retractions` |
 | `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` | Deploy Cloudflare |
-| `APP_STORE_CONNECT_KEY_ID`, `APP_STORE_CONNECT_ISSUER_ID`, `APP_STORE_CONNECT_PRIVATE_KEY`, `APPLE_TEAM_ID`, `APPLE_DISTRIBUTION_CERTIFICATE_BASE64`, `APPLE_DISTRIBUTION_CERTIFICATE_PASSWORD`, `APPLE_PROVISIONING_PROFILE_BASE64` | Release iOS |
+| `APP_STORE_CONNECT_KEY_ID`, `APP_STORE_CONNECT_ISSUER_ID`, `APP_STORE_CONNECT_PRIVATE_KEY` (an **Admin** role `.p8` key), `APPLE_TEAM_ID` | Release iOS (required) |
+| `APPLE_DISTRIBUTION_CERTIFICATE_BASE64`, `APPLE_DISTRIBUTION_CERTIFICATE_PASSWORD`, `APPLE_PROVISIONING_PROFILE_BASE64` (optional; all three or none) | Release iOS manual signing override |
+
+Supabase's opaque `sb_publishable_...` and `sb_secret_...` API keys are supported alongside the legacy `eyJ...` JWT keys: put the publishable key in `SUPABASE_ANON_KEY` and the secret key in `SUPABASE_SERVICE_ROLE_KEY`. The pipeline, the Worker, and the iOS app send an `sb_*` key only on the `apikey` header, because hosted PostgREST and Auth answer `401` when one arrives as `Authorization: Bearer`; legacy JWT keys keep sending both headers. Never put an `sb_secret_...` key in `SUPABASE_ANON_KEY`.
+
+The three `.p12` and provisioning-profile secrets are optional when `APP_STORE_CONNECT_PRIVATE_KEY` belongs to an App Store Connect API key with the **Admin** role: the workflow then signs automatically in the cloud (`-allowProvisioningUpdates` with the API key on both `xcodebuild archive` and `-exportArchive`), which needs no Mac.
 
 Copy `GEMINI_API_KEY`, and the optional `GEMINI_MODEL` and `LLM_PAID_ZERO_RETENTION` if the legacy project set them, from the legacy Supabase Edge Function secrets (Supabase dashboard, Edge Functions, Secrets) into the `readchairside` GitHub Actions secrets before the cutover. The cron workflow's `Preflight Pipeline Configuration` step checks for `GEMINI_API_KEY` or `LLM_API_KEY` whenever `vet` will run: it prints a warning on `dry_run = true` dispatches and fails a live run before the build starts.
 
@@ -136,7 +141,7 @@ To retire a source, set `active = false` rather than deleting it, so existing `r
 
 1. Make sure `Chairside CI` is green on `main`, including `ios-verify`.
 2. Run **Actions, Release iOS, Run workflow**. Leave `build_number` empty to use 100 plus the run number, unless that would not exceed the highest build already in App Store Connect.
-3. The workflow validates that `SUPABASE_URL` is `https://` and the anon key is set, archives, re-checks the bundle (no `sample_edition.json`, privacy manifest present), exports the IPA, uploads it to TestFlight with `xcrun altool`, and deletes the ephemeral keychain, certificate, profile, and API key.
+3. The workflow validates that `SUPABASE_URL` is `https://` and the anon key is set, picks automatic signing (no manual secrets) or manual signing (all three manual secrets), archives, re-checks the bundle (no `sample_edition.json`, privacy manifest present), exports the IPA, uploads it to TestFlight with `xcrun altool`, and deletes the ephemeral keychain, signing files, and API key. With automatic signing it also revokes the temporary development certificate the runner created, and only that one: [`tools/asc_dev_certificates.py`](../tools/asc_dev_certificates.py) snapshots development certificates before the archive and, at cleanup, revokes a certificate only if it is new and held in the runner's keychain. Pre-existing and distribution certificates are never touched.
 4. Test on a device through TestFlight, then submit for review in App Store Connect. Keep the App Privacy answer at **Data Not Collected**.
 
 ## Deploying the website and Worker

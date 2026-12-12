@@ -2,7 +2,8 @@
 //!
 //! Enforces:
 //! - Public `https://` `SUPABASE_URL` validation.
-//! - Service-role `apikey` + `Authorization: Bearer <service_role_key>` authentication.
+//! - Service-role `apikey` authentication, plus `Authorization: Bearer <service_role_key>` only for
+//!   legacy JWT keys (opaque `sb_secret_...` keys are rejected by hosted PostgREST as Bearer tokens).
 //! - Hard `--dry-run` no-write guarantee at the client boundary: when `dry_run` is `true`,
 //!   `GET` (`select`) queries execute normally while `insert`, `upsert`, `update`, and `rpc`
 //!   short-circuit in memory with zero mutating HTTP requests ever transmitted.
@@ -13,6 +14,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
+
+use chairside_types::is_opaque_supabase_api_key;
 
 use crate::error::PipelineError;
 use crate::http::{
@@ -233,9 +236,12 @@ impl SupabaseRestClient {
     fn decorate_service_headers(&self, req: HttpRequest, prefer: Option<&str>) -> HttpRequest {
         let mut decorated = req
             .with_timeout_ms(DEFAULT_REQUEST_TIMEOUT_MS)
-            .with_header("apikey", &self.service_role_key)
-            .with_header("Authorization", format!("Bearer {}", self.service_role_key))
-            .with_header("Content-Type", "application/json");
+            .with_header("apikey", &self.service_role_key);
+        if !is_opaque_supabase_api_key(&self.service_role_key) {
+            decorated =
+                decorated.with_header("Authorization", format!("Bearer {}", self.service_role_key));
+        }
+        decorated = decorated.with_header("Content-Type", "application/json");
         if let Some(p) = prefer
             && !p.is_empty()
         {

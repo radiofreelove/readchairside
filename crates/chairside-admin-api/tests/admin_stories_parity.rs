@@ -2138,3 +2138,117 @@ async fn blocks_direct_publish_from_quarantine_and_0007_omnibus_or_banned_stems(
             .any(|r| r.method == "PATCH" || r.url.contains("/rpc/admin_transition_story"))
     );
 }
+
+#[tokio::test]
+async fn opaque_sb_keys_send_apikey_only_on_service_calls_while_gotrue_keeps_user_bearer() {
+    let aal2_jwt = make_jwt(&json!({ "sub": "editor-1", "aal": "aal2" }));
+    let opts = AdminRuntimeOptions {
+        allowed_origin: None,
+        require_mfa: true,
+        now: fixed_now(),
+    };
+    let legacy_service_jwt =
+        "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJyb2xlIjoic2VydmljZV9yb2xlIn0.svc";
+    let legacy_anon_jwt = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJyb2xlIjoiYW5vbiJ9.anon";
+
+    // (service_role_key, anon_key, service key is opaque)
+    let cases: [(&str, &str, bool); 3] = [
+        (
+            "sb_secret_service_role_test",
+            "sb_publishable_anon_test",
+            true,
+        ),
+        (
+            "SB_SECRET_Mixed_Case_Test",
+            "SB_PUBLISHABLE_Mixed_Case",
+            true,
+        ),
+        (legacy_service_jwt, legacy_anon_jwt, false),
+    ];
+
+    for (service_key, anon_key, opaque) in cases {
+        let transport = MockHttpTransport::new(|req| {
+            if req.url.contains("/auth/v1/user") {
+                return Ok(OutboundHttpResponse::json_ok(&default_user_json()));
+            }
+            if req.url.contains("/rest/v1/editor_allowlist") {
+                return Ok(OutboundHttpResponse::json_ok(&json!([{
+                    "user_id": "editor-1",
+                    "email": "editor@readchairside.com"
+                }])));
+            }
+            if req
+                .url
+                .contains("/rest/v1/rpc/requeue_vet_failed_candidates")
+            {
+                return Ok(OutboundHttpResponse::json_ok(&json!(2)));
+            }
+            Ok(OutboundHttpResponse::json_ok(&json!([])))
+        });
+        let config = match SupabaseAdminConfig::new_https(
+            "https://chairsideprod.supabase.co",
+            service_key,
+            Some(anon_key),
+        ) {
+            Ok(cfg) => cfg,
+            Err(err) => panic!("config must be valid for {service_key}: {err:?}"),
+        };
+
+        let res = handle_request_with_transport(
+            &AdminHttpRequest::new("POST", ADMIN_STORIES_PATH)
+                .with_header("Authorization", format!("Bearer {aal2_jwt}"))
+                .with_json_body(&json!({ "action": "requeue_vet_failed", "maxAgeDays": 30 })),
+            Ok(config),
+            transport.as_ref(),
+            &opts,
+        )
+        .await;
+        assert_eq!(res.status, 200, "requeue must succeed for {service_key}");
+
+        let requests = transport.requests();
+        let gotrue: Vec<_> = requests
+            .iter()
+            .filter(|r| r.url.contains("/auth/v1/user"))
+            .collect();
+        assert_eq!(gotrue.len(), 1);
+        for req in gotrue {
+            // GoTrue user verification is unchanged: publishable/anon apikey + editor JWT Bearer.
+            assert_eq!(req.header("apikey"), Some(anon_key));
+            assert_eq!(
+                req.header("Authorization"),
+                Some(format!("Bearer {aal2_jwt}").as_str())
+            );
+        }
+
+        let service: Vec<_> = requests
+            .iter()
+            .filter(|r| r.url.contains("/rest/v1/"))
+            .collect();
+        assert!(
+            service
+                .iter()
+                .any(|r| r.url.contains("/rest/v1/editor_allowlist"))
+        );
+        assert!(
+            service
+                .iter()
+                .any(|r| r.url.contains("/rest/v1/rpc/requeue_vet_failed_candidates"))
+        );
+        for req in service {
+            assert_eq!(req.header("apikey"), Some(service_key));
+            if opaque {
+                assert_eq!(
+                    req.header("Authorization"),
+                    None,
+                    "opaque service key must never be sent as Bearer ({})",
+                    req.url
+                );
+            } else {
+                assert_eq!(
+                    req.header("Authorization"),
+                    Some(format!("Bearer {service_key}").as_str())
+                );
+            }
+        }
+    }
+}
