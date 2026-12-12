@@ -156,8 +156,23 @@ jobs:
             echo "$HEADERS" | grep -qi "^content-security-policy:.*script-src 'none'" \
               || { echo "ERROR: ${path} is missing the zero-JS CSP." >&2; exit 1; }
           done
-          STATUS="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 30 "https://readchairside.com/api/admin/stories")"
+          # Cloudflare Access protects /api/admin/* at the edge alongside /admin*, so an
+          # unauthenticated request may be redirected to the Access login page before the Worker
+          # runs. Accept 401/403 from the Worker, or a 302/303 whose Location is the HTTPS Access
+          # login on *.cloudflareaccess.com. Fail on 200 or any other redirect target.
+          ADMIN_HEADERS="$(curl -sS -D - -o /dev/null --max-time 30 "https://readchairside.com/api/admin/stories")"
+          ADMIN_HEADERS="$(printf '%s\n' "$ADMIN_HEADERS" | tr -d '\r')"
+          STATUS="$(printf '%s\n' "$ADMIN_HEADERS" | awk 'NR == 1 {print $2}')"
+          LOCATION="$(printf '%s\n' "$ADMIN_HEADERS" | awk 'tolower($1) == "location:" {print $2; exit}')"
           case "$STATUS" in
             401|403) echo "Admin API rejected an unauthenticated request (${STATUS})." ;;
-            *) echo "ERROR: unauthenticated /api/admin/stories returned ${STATUS}." >&2; exit 1 ;;
+            302|303)
+              if printf '%s' "$LOCATION" | grep -Eq '^https://[A-Za-z0-9-]+\.cloudflareaccess\.com/cdn-cgi/access/login/'; then
+                echo "Cloudflare Access redirected an unauthenticated request (${STATUS}) to its login page."
+              else
+                echo "ERROR: unauthenticated /api/admin/stories redirected (${STATUS}) to an unexpected target: ${LOCATION:-<none>}." >&2
+                exit 1
+              fi
+              ;;
+            *) echo "ERROR: unauthenticated /api/admin/stories returned ${STATUS:-<no status>}." >&2; exit 1 ;;
           esac

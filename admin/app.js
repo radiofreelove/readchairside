@@ -1832,6 +1832,9 @@ async function supabaseAuthRequest(path, options) {
   return data;
 }
 
+const CLOUDFLARE_ACCESS_SESSION_EXPIRED_MESSAGE =
+  "Your Cloudflare Access session expired. Reload /admin/ to sign in again.";
+
 async function callAdminStories({ method = "POST", query = "", payload = null, body = null }, allowRetry = true) {
   const requestPayload = payload !== null ? payload : body;
   const cfg = getSupabaseConfig();
@@ -1852,8 +1855,22 @@ async function callAdminStories({ method = "POST", query = "", payload = null, b
     headers["Content-Type"] = "application/json";
     fetchOptions.body = JSON.stringify(requestPayload);
   }
+  // Cloudflare Access guards same-origin /api/admin/* at the edge. When its session cookie has
+  // expired, Access answers with a 302/303 to <team>.cloudflareaccess.com/cdn-cgi/access/login/,
+  // which the /admin/ CSP connect-src would block mid-redirect. Stop at the redirect instead and
+  // tell the editor how to sign in again.
+  const sameOriginAdminApi = adminApiUrl.startsWith("/");
+  if (sameOriginAdminApi) {
+    fetchOptions.redirect = "manual";
+  }
 
   const res = await fetch(adminApiUrl + query, fetchOptions);
+  if (sameOriginAdminApi && (res.type === "opaqueredirect" || res.status === 302 || res.status === 303)) {
+    const err = new Error(CLOUDFLARE_ACCESS_SESSION_EXPIRED_MESSAGE);
+    err.status = res.status || 302;
+    err.code = "cloudflare_access_session_expired";
+    throw err;
+  }
   if (res.status === 401 && allowRetry && state.session?.refresh_token) {
     await refreshAccessToken();
     return await callAdminStories({ method, query, payload: requestPayload }, false);

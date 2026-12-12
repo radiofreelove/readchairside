@@ -173,7 +173,7 @@ Details that matter:
 
 The committed file carries `connect-src 'self' https://*.supabase.co` as the fallback. When `SUPABASE_URL` is set at build time, `chairside-site-gen` narrows it to the exact project origin, and [`deploy-cloudflare.yml`](../.github/workflows/deploy-cloudflare.yml) fails the deploy if the wildcard survives. The workbench script [`admin/app.js`](../admin/app.js) builds the DOM with `createElement` and `textContent` and contains zero `innerHTML` assignments, so story text from the database is never parsed as HTML.
 
-`chairside-site-gen --verify` ([`verify.rs`](../crates/chairside-site-gen/src/verify.rs)) fails the build if a public page contains a `<script>` tag, if a referenced asset is missing or its hash differs, or if `_headers` drifts from the expected policies. The deploy workflow smoke-tests the live site for `script-src 'none'` on all three public routes and for a 401 or 403 from an unauthenticated `/api/admin/stories`.
+`chairside-site-gen --verify` ([`verify.rs`](../crates/chairside-site-gen/src/verify.rs)) fails the build if a public page contains a `<script>` tag, if a referenced asset is missing or its hash differs, or if `_headers` drifts from the expected policies. The deploy workflow smoke-tests the live site for `script-src 'none'` on all three public routes and checks that an unauthenticated `/api/admin/stories` is refused with a 401 or 403 from the Worker, or with a 302 or 303 from Cloudflare Access to its `https://<team>.cloudflareaccess.com/cdn-cgi/access/login/` page. A 200 or any other redirect target fails the run.
 
 ## Secrets inventory
 

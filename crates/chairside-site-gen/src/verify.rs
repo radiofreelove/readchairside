@@ -329,6 +329,14 @@ pub fn verify_dist_site_with_options(
                     "admin/app.js must default editorial story requests to same-origin /api/admin/stories",
                 ));
             }
+            if js_rel == "admin/app.js"
+                && (!js.contains("fetchOptions.redirect = \"manual\"")
+                    || !js.contains("\"opaqueredirect\""))
+            {
+                violations.push(String::from(
+                    "admin/app.js must stop same-origin /api/admin/* fetches at Cloudflare Access login redirects (redirect: \"manual\" + opaqueredirect check)",
+                ));
+            }
         }
     }
 

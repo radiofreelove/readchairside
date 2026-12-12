@@ -58,9 +58,21 @@ jobs:
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
           DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || false }}
+          VET_WILL_RUN: ${{ (github.event_name == 'schedule' && github.event.schedule == '20 * * * *') || (github.event_name == 'workflow_dispatch' && (inputs.command == 'all' || inputs.command == 'vet')) }}
         run: |
           set -euo pipefail
+
+          LLM_KEY_CONFIGURED=false
+          if [ -n "${GEMINI_API_KEY}" ] || [ -n "${LLM_API_KEY}" ]; then
+            LLM_KEY_CONFIGURED=true
+          fi
+
+          if [ "${VET_WILL_RUN}" = "true" ] && [ "${LLM_KEY_CONFIGURED}" != "true" ] && [ "${DRY_RUN}" = "true" ]; then
+            echo "::warning title=Chairside vet LLM key missing::Neither GEMINI_API_KEY nor LLM_API_KEY is set. This --dry-run vet will run deterministic checks only. Live vet runs fail until GEMINI_API_KEY is added to the readchairside GitHub Actions secrets (copy it, plus optional GEMINI_MODEL and LLM_PAID_ZERO_RETENTION, from the legacy Supabase Edge Function secrets)."
+          fi
 
           if [ -z "${SUPABASE_URL}" ]; then
             if [ "${DRY_RUN}" = "true" ]; then
@@ -83,6 +95,11 @@ jobs:
 
           if [ -z "${SUPABASE_SERVICE_ROLE_KEY}" ] && [ "${DRY_RUN}" != "true" ]; then
             echo "::error::SUPABASE_SERVICE_ROLE_KEY is required when SUPABASE_URL is configured for live runs."
+            exit 1
+          fi
+
+          if [ "${VET_WILL_RUN}" = "true" ] && [ "${LLM_KEY_CONFIGURED}" != "true" ] && [ "${DRY_RUN}" != "true" ]; then
+            echo "::error title=Chairside vet LLM key missing::Live vet requires GEMINI_API_KEY (or LLM_API_KEY) in the readchairside GitHub Actions secrets. Copy GEMINI_API_KEY, plus optional GEMINI_MODEL and LLM_PAID_ZERO_RETENTION, from the legacy Supabase Edge Function secrets before enabling live vet."
             exit 1
           fi
 

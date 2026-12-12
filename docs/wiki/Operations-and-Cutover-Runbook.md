@@ -21,11 +21,14 @@ All workflows use `actions/checkout@v7`, which supports the SHA-256 object forma
 | `SUPABASE_URL` | Cron Pipeline, Deploy Cloudflare, Release iOS |
 | `SUPABASE_ANON_KEY` | Deploy Cloudflare, Release iOS |
 | `SUPABASE_SERVICE_ROLE_KEY` | Cron Pipeline only (and the Worker runtime, set in Cloudflare) |
-| `GEMINI_API_KEY` and optional model settings | Cron Pipeline `vet` |
-| `LLM_PAID_ZERO_RETENTION` | Leave unset unless the model contract guarantees zero retention |
+| `GEMINI_API_KEY` (required for live `vet`; `LLM_API_KEY` is accepted as a fallback name) | Cron Pipeline `vet` |
+| `GEMINI_MODEL`, `GEMINI_API_URL` (optional) | Cron Pipeline `vet` |
+| `LLM_PAID_ZERO_RETENTION` (optional) | Cron Pipeline `vet`; leave unset unless the model contract guarantees zero retention |
 | `NCBI_API_KEY` (optional) | `ingest`, `check-retractions` |
 | `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` | Deploy Cloudflare |
 | App Store Connect key, team ID, distribution certificate, provisioning profile | Release iOS |
+
+Copy `GEMINI_API_KEY`, plus `GEMINI_MODEL` and `LLM_PAID_ZERO_RETENTION` if the legacy project set them, from the legacy Supabase Edge Function secrets into the `readchairside` GitHub Actions secrets. The cron preflight warns on `dry_run = true` dispatches that include `vet` when neither `GEMINI_API_KEY` nor `LLM_API_KEY` is set, and fails a live run that includes `vet`.
 
 The service-role key never goes into `ios/`, an xcconfig, `Info.plist`, the iOS release workflow, or the Deploy Cloudflare workflow.
 
@@ -78,7 +81,7 @@ flowchart TD
 ```
 
 1. **Dry-run comparison.** Dispatch the cron pipeline with `command = all` and `dry_run = true` at least every 6 hours for 48 hours and compare decisions with what `chairside` wrote. A case where Rust is looser blocks the cutover.
-2. **Cloudflare.** Set the Worker runtime secrets, run Deploy Cloudflare with `dry_run = true`, then remove `readchairside.com` (and `www.readchairside.com` if bound) from the legacy Pages project `chairside-site` under **Custom domains**, so the `readchairside` Worker can bind the hostname. Run the deploy with `dry_run = false` right after. The Cloudflare Access policy on `readchairside.com/admin*` stays active, because Access binds to the hostname and path. Do not delete `chairside-site` until rollback is no longer needed.
+2. **Cloudflare.** Set the Worker runtime secrets, run Deploy Cloudflare with `dry_run = true`, then remove `readchairside.com` (and `www.readchairside.com` if bound) from the legacy Pages project `chairside-site` under **Custom domains**, so the `readchairside` Worker can bind the hostname. Right after, on the `readchairside.com` zone, create a Redirect Rule (**Rules, Redirect Rules**) that sends hostname `www.readchairside.com` to `concat("https://readchairside.com", http.request.uri.path)` with a 301 and the query string preserved, and confirm `www` still has a proxied DNS record (if not, add a proxied `AAAA` record `www` with the value `100::`), so `https://www.readchairside.com/` keeps redirecting after `chairside-site` detaches. Run the deploy with `dry_run = false` right after. The smoke test accepts 401 or 403 from the Worker, or a 302 or 303 to the Cloudflare Access login page, for an unauthenticated `/api/admin/stories`. The Cloudflare Access policies on `readchairside.com/admin*` and `/api/admin*` stay active, because Access binds to the hostname and path. Do not delete `chairside-site` until rollback is no longer needed.
 3. **Schedulers.** Disable the `chairside` cron, wait for in-flight runs, uncomment the `readchairside` schedules, run once by hand, then delete the four Deno functions and the old cron secret. Confirm `public.send_quiet_nod` still has no `EXECUTE` grant for `public`, `anon`, or `authenticated`.
 4. **iOS.** Install the new build over the Flutter build with real data, confirm every preference, nod, saved story, clinic question, and visit note migrated, test offline and the largest text sizes, then submit for review.
 

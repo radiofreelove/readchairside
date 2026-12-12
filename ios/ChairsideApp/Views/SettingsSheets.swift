@@ -207,7 +207,9 @@ struct AboutSafetySheet: View {
     @Environment(ReaderStore.self) private var store
     @Environment(\.chairsidePalette) private var palette
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
     @State private var showsLicenses = false
+    @State private var showMailFallback = false
 
     private var appVersion: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.1.0"
@@ -257,7 +259,29 @@ struct AboutSafetySheet: View {
 
                 linkPill("Privacy policy", urlString: copy.privacyPolicyUrl, identifier: "about-privacy-link")
                 linkPill("Editorial standards", urlString: copy.editorialStandardsUrl, identifier: "about-standards-link")
-                linkPill("Contact \(copy.editorialEmail)", urlString: "mailto:\(copy.editorialEmail)", identifier: "about-contact-link")
+                Button {
+                    contactEditorialDesk(email: copy.editorialEmail)
+                } label: {
+                    Text("Contact \(copy.editorialEmail)")
+                        .chairsideFont(.uiLabel)
+                        .foregroundStyle(palette.sage)
+                        .multilineTextAlignment(.center)
+                        .neverTruncate()
+                }
+                .buttonStyle(PillButtonStyle(isOn: false, accent: .sage, cornerRadius: 12, fillWidth: true))
+                .accessibilityAddTraits(.isLink)
+                .accessibilityIdentifier("about-contact-link")
+
+                if showMailFallback {
+                    // iPad and Simulator builds may have no mail app to accept `mailto:`; keep the
+                    // address readable and selectable instead of failing silently.
+                    Text("No mail app is set up on this device. Write to \(copy.editorialEmail).")
+                        .chairsideFont(.secondary.sized(14))
+                        .foregroundStyle(palette.secondaryText)
+                        .neverTruncate()
+                        .textSelection(.enabled)
+                        .accessibilityIdentifier("about-contact-fallback")
+                }
 
                 Button {
                     showsLicenses.toggle()
@@ -298,6 +322,24 @@ struct AboutSafetySheet: View {
             .foregroundStyle(palette.primaryText)
             .accessibilityAddTraits(.isHeader)
             .neverTruncate()
+    }
+
+    /// Opens the editorial desk `mailto:` through `openURL`, matching `StoryCardView.reportIssue()`,
+    /// and reveals the inline fallback note when no mail app accepts the URL.
+    private func contactEditorialDesk(email: String) {
+        let raw = "mailto:\(email)"
+        guard isAllowedExternalUrl(rawUrl: raw), let url = URL(string: raw) else {
+            showMailFallback = true
+            return
+        }
+        openURL(url) { accepted in
+            guard !accepted else {
+                return
+            }
+            Task { @MainActor in
+                showMailFallback = true
+            }
+        }
     }
 
     @ViewBuilder

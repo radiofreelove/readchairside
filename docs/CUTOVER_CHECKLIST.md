@@ -10,7 +10,9 @@ For day-to-day operation after cutover, see [Operations and workflows](OPERATION
 
 - [ ] `Chairside CI` is green on `main` in `readchairside`, including the `ios-verify` job (XcodeGen project, XCTest, XCUITest at AX5 plus 1.4x comfort, and the unsigned Release build).
 - [ ] Repository secrets exist in `readchairside` (Settings, Secrets and variables, Actions):
-  - Pipeline: `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, and optionally `NCBI_API_KEY`.
+  - Pipeline: `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `GEMINI_API_KEY`, and optionally `NCBI_API_KEY`.
+    - `GEMINI_API_KEY` is required for live `chairside-pipeline vet`. Copy it from the legacy Supabase Edge Function secrets (Supabase dashboard, Edge Functions, Secrets) into the `readchairside` GitHub Actions secrets. Copy the optional `GEMINI_MODEL` and `LLM_PAID_ZERO_RETENTION` too if the legacy project set them; leave `LLM_PAID_ZERO_RETENTION` unset unless the model contract guarantees zero retention. `LLM_API_KEY` is accepted as a fallback name for the key.
+    - The `Preflight Pipeline Configuration` step warns during `dry_run = true` dispatches that include `vet` when neither `GEMINI_API_KEY` nor `LLM_API_KEY` is set, and fails a live run that includes `vet` before anything is built.
   - iOS release: `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `APP_STORE_CONNECT_KEY_ID`, `APP_STORE_CONNECT_ISSUER_ID`, `APP_STORE_CONNECT_PRIVATE_KEY`, `APPLE_TEAM_ID`, `APPLE_DISTRIBUTION_CERTIFICATE_BASE64`, `APPLE_DISTRIBUTION_CERTIFICATE_PASSWORD`, and `APPLE_PROVISIONING_PROFILE_BASE64` (an App Store profile for `com.readchairside.app`).
   - Cloudflare deploy: `CLOUDFLARE_API_TOKEN` (Workers Scripts edit plus Workers Routes edit for `readchairside.com`), `CLOUDFLARE_ACCOUNT_ID`, `SUPABASE_URL`, and `SUPABASE_ANON_KEY`. The Deploy Cloudflare workflow passes only the two public Supabase values into its build, where `chairside-site-gen` writes them to `dist_site/admin/config.js` and narrows the `/admin/*` `connect-src` to the exact Supabase origin. The same `SUPABASE_URL` and `SUPABASE_ANON_KEY` secrets serve the pipeline, iOS release, and Cloudflare deploy workflows.
 - [ ] The service-role key is stored only as a GitHub Actions secret for the cron pipeline and as a Cloudflare Worker runtime secret. It must never appear in `ios/`, an xcconfig, Info.plist, the iOS release workflow, or the Deploy Cloudflare workflow.
@@ -38,12 +40,14 @@ Goal: prove the Rust pipeline makes the same editorial decisions as the Deno Edg
    - Optional: `ADMIN_ALLOWED_ORIGIN` (defaults to `https://readchairside.com`). Leave `ADMIN_REQUIRE_MFA` unset so TOTP `aal2` stays enforced.
 2. [ ] Run **Actions, Deploy Cloudflare, Run workflow** with `dry_run = true`. Confirm the Rust gates, `chairside-site-gen --verify`, and `wrangler deploy --dry-run` all pass.
 3. [ ] Free the custom domain from the legacy Pages project. In the Cloudflare dashboard, open **Workers and Pages, `chairside-site`, Custom domains** and remove `readchairside.com` (and `www.readchairside.com` if it is bound there). This frees the hostname so the new `readchairside` Worker can bind `readchairside.com` as its custom domain (`routes` in `wrangler.jsonc`, `custom_domain: true`) when the next step deploys. Do it immediately before the next step to keep the window without a site short.
-   - The Cloudflare Access policy on `readchairside.com/admin*` stays active through the switch, because Access binds to the hostname and path, not to the Pages project.
+   - The Cloudflare Access policies on `readchairside.com/admin*` and `readchairside.com/api/admin*` stay active through the switch, because Access binds to the hostname and path, not to the Pages project.
+   - Right after removing the domains, keep `www` redirecting. In the Cloudflare dashboard, open the `readchairside.com` zone, **Rules, Redirect Rules, Create rule**: when the incoming request's hostname equals `www.readchairside.com`, use a **Dynamic** redirect to the expression `concat("https://readchairside.com", http.request.uri.path)` with status code `301` and **Preserve query string** on. A redirect rule only runs for proxied traffic, so confirm **DNS, Records** still has a proxied (orange cloud) record for `www`. If removing the Pages custom domain left `www` without one, add a proxied `AAAA` record named `www` with the value `100::`. This keeps `https://www.readchairside.com/` answering with a 301 to `https://readchairside.com/` after `chairside-site` detaches.
    - Do not delete the `chairside-site` project. Keep it until rollback is no longer needed (see [Rollback](#rollback)).
 4. [ ] Run it again with `dry_run = false`. The workflow smoke-tests the live routes; confirm it reports:
    - [ ] `https://readchairside.com/`, `/privacy`, and `/editorial-standards` return 200 with `Content-Security-Policy` containing `script-src 'none'`.
-   - [ ] `https://readchairside.com/api/admin/stories` rejects an unauthenticated request with 401 or 403.
+   - [ ] `https://readchairside.com/api/admin/stories` refuses an unauthenticated request: 401 or 403 from the Worker, or a 302 or 303 from Cloudflare Access to `https://<team>.cloudflareaccess.com/cdn-cgi/access/login/`. A 200 or any other redirect target fails the run.
 5. [ ] By hand, on an iPhone or iPad browser:
+   - [ ] `https://www.readchairside.com/` and `https://www.readchairside.com/privacy` answer with a 301 to the same path on `https://readchairside.com`.
    - [ ] `/admin/` loads The Editor, Email OTP sign-in works for an `editor_allowlist` address, and a write is refused until TOTP `aal2` is verified.
    - [ ] A test transition on a draft story succeeds once and a second submit with a stale `expected_updated_at` is rejected.
    - [ ] The Cloudflare dashboard shows the `readchairside.com` custom domain attached to the `readchairside` Worker and no `workers.dev` or preview URL enabled.
@@ -62,7 +66,7 @@ Do these in order, in one sitting, so there is never a window with two scheduler
    - [ ] `vet-candidates`
    - [ ] `check-retractions`
    - [ ] `admin-stories`
-6. [ ] Rotate `CHAIRSIDE_CRON_SECRET` out of existence: delete it from the Supabase function secrets and from the `chairside` repository secrets.
+6. [ ] Rotate `CHAIRSIDE_CRON_SECRET` out of existence: delete it from the Supabase function secrets and from the `chairside` repository secrets. Before deleting any other Supabase function secret, confirm `GEMINI_API_KEY` (and any `GEMINI_MODEL` or `LLM_PAID_ZERO_RETENTION`) already exists in the `readchairside` GitHub Actions secrets.
 7. [ ] Confirm `public.send_quiet_nod(uuid, text)` still has no `EXECUTE` grant for `public`, `anon`, or `authenticated` (Supabase SQL editor: `select grantee, privilege_type from information_schema.routine_privileges where routine_name = 'send_quiet_nod';` should return no rows for those roles).
 
 ## Step 4: TestFlight upgrade verification, then App Store

@@ -57,11 +57,14 @@ Set these under Settings, Secrets and variables, Actions. The [cutover checklist
 | `SUPABASE_URL` | Cron Pipeline, Deploy Cloudflare, Release iOS |
 | `SUPABASE_ANON_KEY` | Deploy Cloudflare, Release iOS |
 | `SUPABASE_SERVICE_ROLE_KEY` | Cron Pipeline only |
-| `GEMINI_API_KEY`, optional `GEMINI_MODEL`, `GEMINI_API_URL` (or the `LLM_*` equivalents) | Cron Pipeline `vet` |
-| `LLM_PAID_ZERO_RETENTION` | Cron Pipeline `vet`; leave unset unless the model contract guarantees zero retention |
+| `GEMINI_API_KEY` (required for live `vet`; `LLM_API_KEY` is accepted as a fallback name) | Cron Pipeline `vet` |
+| `GEMINI_MODEL`, `GEMINI_API_URL` (optional, or the `LLM_MODEL` and `LLM_API_URL` equivalents) | Cron Pipeline `vet` |
+| `LLM_PAID_ZERO_RETENTION` (optional) | Cron Pipeline `vet`; leave unset unless the model contract guarantees zero retention |
 | `NCBI_API_KEY` (optional) | Cron Pipeline `ingest` and `check-retractions` |
 | `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` | Deploy Cloudflare |
 | `APP_STORE_CONNECT_KEY_ID`, `APP_STORE_CONNECT_ISSUER_ID`, `APP_STORE_CONNECT_PRIVATE_KEY`, `APPLE_TEAM_ID`, `APPLE_DISTRIBUTION_CERTIFICATE_BASE64`, `APPLE_DISTRIBUTION_CERTIFICATE_PASSWORD`, `APPLE_PROVISIONING_PROFILE_BASE64` | Release iOS |
+
+Copy `GEMINI_API_KEY`, and the optional `GEMINI_MODEL` and `LLM_PAID_ZERO_RETENTION` if the legacy project set them, from the legacy Supabase Edge Function secrets (Supabase dashboard, Edge Functions, Secrets) into the `readchairside` GitHub Actions secrets before the cutover. The cron workflow's `Preflight Pipeline Configuration` step checks for `GEMINI_API_KEY` or `LLM_API_KEY` whenever `vet` will run: it prints a warning on `dry_run = true` dispatches and fails a live run before the build starts.
 
 The Worker's runtime secrets (`SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, optional `ADMIN_ALLOWED_ORIGIN`) are set in the Cloudflare dashboard, not in GitHub.
 
@@ -139,7 +142,7 @@ To retire a source, set `active = false` rather than deleting it, so existing `r
 ## Deploying the website and Worker
 
 1. Run **Actions, Deploy Cloudflare, Run workflow** with `dry_run = true`. This runs the Rust gates, builds `dist_site` with the real Supabase origin, checks that `/admin/` `connect-src` names that exact origin, and runs `wrangler deploy --dry-run`.
-2. Run it again with `dry_run = false`. The workflow deploys, then checks that `/`, `/privacy`, and `/editorial-standards` return 200 with `script-src 'none'` and that an unauthenticated `/api/admin/stories` returns 401 or 403.
+2. Run it again with `dry_run = false`. The workflow deploys, then checks that `/`, `/privacy`, and `/editorial-standards` return 200 with `script-src 'none'` and that an unauthenticated `/api/admin/stories` is refused: 401 or 403 from the Worker, or a 302 or 303 from Cloudflare Access whose `Location` is the `https://<team>.cloudflareaccess.com/cdn-cgi/access/login/` page (a 200 or any other redirect target fails the run).
 3. To roll back, use the Cloudflare dashboard: Workers and Pages, `readchairside`, Deployments, choose the previous version, Rollback.
 
 After cutover you can uncomment the `push: main` trigger in `deploy-cloudflare.yml` so every verified push deploys.
@@ -176,4 +179,6 @@ Optional, on Linux: `./tools/build_ios_xcframework.sh --bindings-only` to inspec
 | Editor gets `not_allowlisted` | No active row in `public.editor_allowlist` for that user ID and email | Supabase SQL editor (service role) |
 | Approve fails with `EDITION_CAP_REACHED` | Six clear stories already in that edition | Choose another edition date |
 | `ios-verify` fails on duplicate UniFFI symbols | Rust core linked into the app and the test bundle | `project.yml` test target dependencies |
+| Live cron run fails in preflight with "Live vet requires GEMINI_API_KEY" | Neither `GEMINI_API_KEY` nor `LLM_API_KEY` is set in `readchairside` | Repository secrets |
+| Editor sees "Your Cloudflare Access session expired" | Cloudflare Access redirected `/api/admin/stories` to its login page | Reload `/admin/` and sign in through Access again |
 | Deploy fails "connect-src is not narrowed" | `SUPABASE_URL` secret missing or not `https://` | Repository secrets |

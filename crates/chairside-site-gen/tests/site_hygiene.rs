@@ -89,6 +89,9 @@ fn deterministic_site_build_passes_full_hygiene_verification() -> Result<(), Sit
         "model_self_scores",
         "[Deterministic audit:",
         "raw_source_published_at",
+        "fetchOptions.redirect = \"manual\"",
+        "res.type === \"opaqueredirect\"",
+        "Your Cloudflare Access session expired. Reload /admin/ to sign in again.",
     ] {
         assert!(
             admin_js.contains(required_token),
