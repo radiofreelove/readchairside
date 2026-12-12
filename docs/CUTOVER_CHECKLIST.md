@@ -4,6 +4,8 @@ This runbook moves production from the Flutter, Deno, and Edge Function stack in
 
 Every step can be done from an iPhone or iPad through the GitHub, Cloudflare, Supabase, and App Store Connect web dashboards. No Mac is required; macOS work runs on GitHub Actions runners.
 
+For day-to-day operation after cutover, see [Operations and workflows](OPERATIONS_AND_WORKFLOWS.md). Background on each system is in [Architecture](ARCHITECTURE.md), [Clinical validation and pipeline](CLINICAL_VALIDATION_AND_PIPELINE.md), [Privacy and security](PRIVACY_AND_SECURITY.md), and [iOS accessibility and UniFFI](IOS_ACCESSIBILITY_AND_UNIFFI.md).
+
 ## Before you start
 
 - [ ] `Chairside CI` is green on `main` in `readchairside`, including the `ios-verify` job (XcodeGen project, XCTest, XCUITest at AX5 plus 1.4x comfort, and the unsigned Release build).
@@ -35,14 +37,17 @@ Goal: prove the Rust pipeline makes the same editorial decisions as the Deno Edg
    - `SUPABASE_SERVICE_ROLE_KEY`
    - Optional: `ADMIN_ALLOWED_ORIGIN` (defaults to `https://readchairside.com`). Leave `ADMIN_REQUIRE_MFA` unset so TOTP `aal2` stays enforced.
 2. [ ] Run **Actions, Deploy Cloudflare, Run workflow** with `dry_run = true`. Confirm the Rust gates, `chairside-site-gen --verify`, and `wrangler deploy --dry-run` all pass.
-3. [ ] Run it again with `dry_run = false`. The workflow smoke-tests the live routes; confirm it reports:
+3. [ ] Free the custom domain from the legacy Pages project. In the Cloudflare dashboard, open **Workers and Pages, `chairside-site`, Custom domains** and remove `readchairside.com` (and `www.readchairside.com` if it is bound there). This frees the hostname so the new `readchairside` Worker can bind `readchairside.com` as its custom domain (`routes` in `wrangler.jsonc`, `custom_domain: true`) when the next step deploys. Do it immediately before the next step to keep the window without a site short.
+   - The Cloudflare Access policy on `readchairside.com/admin*` stays active through the switch, because Access binds to the hostname and path, not to the Pages project.
+   - Do not delete the `chairside-site` project. Keep it until rollback is no longer needed (see [Rollback](#rollback)).
+4. [ ] Run it again with `dry_run = false`. The workflow smoke-tests the live routes; confirm it reports:
    - [ ] `https://readchairside.com/`, `/privacy`, and `/editorial-standards` return 200 with `Content-Security-Policy` containing `script-src 'none'`.
    - [ ] `https://readchairside.com/api/admin/stories` rejects an unauthenticated request with 401 or 403.
-4. [ ] By hand, on an iPhone or iPad browser:
+5. [ ] By hand, on an iPhone or iPad browser:
    - [ ] `/admin/` loads The Editor, Email OTP sign-in works for an `editor_allowlist` address, and a write is refused until TOTP `aal2` is verified.
    - [ ] A test transition on a draft story succeeds once and a second submit with a stale `expected_updated_at` is rejected.
    - [ ] The Cloudflare dashboard shows the `readchairside.com` custom domain attached to the `readchairside` Worker and no `workers.dev` or preview URL enabled.
-5. [ ] Optional: uncomment the `push: main` trigger in `.github/workflows/deploy-cloudflare.yml` so every verified push to `main` deploys.
+6. [ ] Optional: uncomment the `push: main` trigger in `.github/workflows/deploy-cloudflare.yml` so every verified push to `main` deploys.
 
 ## Step 3: Switch scheduled jobs and retire the Deno functions
 
@@ -82,5 +87,5 @@ Do these in order, in one sitting, so there is never a window with two scheduler
 ## Rollback
 
 - Pipeline: disable the `readchairside` cron workflow, re-enable the `chairside` cron workflow, and redeploy the four Deno functions from the `chairside` repository (only possible before Step 3.5, so wait one week of clean runs before deleting them if you want this option).
-- Website: redeploy the previous Worker version from the Cloudflare dashboard (Deployments, previous version, Rollback).
+- Website: redeploy the previous Worker version from the Cloudflare dashboard (Deployments, previous version, Rollback). If the `readchairside` Worker itself cannot serve the site, remove the `readchairside.com` custom domain from the Worker and add it back to the `chairside-site` Pages project (Workers and Pages, `chairside-site`, Custom domains), which is why that project is kept until the new site has run cleanly.
 - iOS: the App Store keeps the previous version available until the new one is released; pause a phased release in App Store Connect if a problem appears.

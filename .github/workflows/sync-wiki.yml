@@ -1,0 +1,95 @@
+name: Sync Wiki
+
+# Publishes docs/wiki/*.md to the GitHub Wiki (radiofreelove/readchairside.wiki.git).
+#
+# The wiki repository already exists and, like this repository, uses the SHA-256 Git object
+# format. This workflow always clones it (never `git init`, which would create a SHA-1 repository
+# that GitHub rejects) and mirrors the Markdown pages: pages added or changed in docs/wiki/ are
+# copied, and wiki pages that no longer exist in docs/wiki/ are removed. Non-Markdown files in the
+# wiki (for example uploaded images) are left untouched. Edit pages in docs/wiki/, not in the wiki
+# web editor, or the next sync will overwrite the web edit.
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "docs/wiki/**"
+      - ".github/workflows/sync-wiki.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-wiki
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    name: Mirror docs/wiki to the GitHub Wiki
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Check that docs/wiki has pages
+        run: |
+          set -euo pipefail
+          test -s docs/wiki/Home.md
+          test -s docs/wiki/_Sidebar.md
+          ls -1 docs/wiki/*.md
+
+      - name: Clone the existing wiki repository
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          git --version
+          git clone \
+            "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.wiki.git" \
+            "${RUNNER_TEMP}/wiki"
+          echo "Wiki object format: $(git -C "${RUNNER_TEMP}/wiki" rev-parse --show-object-format)"
+
+      - name: Mirror Markdown pages
+        run: |
+          set -euo pipefail
+          WIKI_DIR="${RUNNER_TEMP}/wiki"
+          # Remove wiki pages that no longer exist in docs/wiki/.
+          find "${WIKI_DIR}" -maxdepth 1 -type f -name '*.md' -print0 \
+            | while IFS= read -r -d '' page; do
+                name="$(basename "$page")"
+                if [ ! -f "docs/wiki/${name}" ]; then
+                  echo "Removing ${name}"
+                  rm -f "$page"
+                fi
+              done
+          cp docs/wiki/*.md "${WIKI_DIR}/"
+
+      - name: Commit and push when changed
+        env:
+          SOURCE_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          cd "${RUNNER_TEMP}/wiki"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add --all -- '*.md'
+          if git diff --cached --quiet; then
+            echo "Wiki is already up to date."
+            exit 0
+          fi
+          git status --short
+          git commit -m "Sync wiki from ${GITHUB_REPOSITORY}@${SOURCE_SHA:0:12}"
+          for attempt in 1 2 3; do
+            if git push origin HEAD; then
+              echo "Wiki updated."
+              exit 0
+            fi
+            echo "Push attempt ${attempt} failed; rebasing on the latest wiki and retrying." >&2
+            git pull --rebase origin HEAD
+            sleep $((attempt * 5))
+          done
+          echo "ERROR: could not push to the wiki repository." >&2
+          exit 1

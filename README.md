@@ -1,136 +1,211 @@
 # Chairside (`readchairside`)
 
-Chairside ([readchairside.com](https://readchairside.com), iOS/iPadOS bundle identifier `com.readchairside.app`) is a calm, finite, zero-tracking oncology research and supportive-care reader built for people sitting in chemotherapy infusion chairs.
+Chairside is a calm, finite, zero-tracking reader of oncology research and supportive-care news for people sitting in chemotherapy infusion chairs. Each edition holds at most six plain-language summaries of regulatory decisions, trial results, and guidelines, each tied verbatim to its primary public source and reviewed by a human editor before publication.
 
-> **Editorial and Medical Notice:** Chairside is an independent public-interest software and science-editorial project maintained by `the Editor` (`editorial@readchairside.com`). Chairside is not a medical device, does not diagnose, treat, cure, or prevent any medical condition, and does not provide personalized medical advice. Always discuss published studies, clinical trials, and side effects with your oncologist or care team before making any care decisions.
+- Website: [readchairside.com](https://readchairside.com)
+- Editorial standards: [readchairside.com/editorial-standards](https://readchairside.com/editorial-standards)
+- Privacy: [readchairside.com/privacy](https://readchairside.com/privacy)
+- iOS and iPadOS bundle identifier: `com.readchairside.app`
+- Editorial desk: `editorial@readchairside.com`
 
----
+> **Medical notice.** Chairside is an independent public-interest software and science-editorial project. It is not a medical device, does not diagnose, treat, or prevent any condition, and does not give personalized medical advice. Discuss any study, trial, or side effect with your oncologist or care team before making care decisions.
 
-## Architecture Overview (iOS-Only + Pure-Rust + Stage A Supabase)
+This repository is a pure-Rust and native SwiftUI rebuild: one Rust workspace for clinical validation, ingestion, the website, the editorial API, and the app's business logic, plus a SwiftUI app for iPhone and iPad. It contains no Android, Flutter, Dart, or Deno code.
 
-`readchairside` consolidates clinical validation, feed ingestion, static site generation, editorial administration, and client business logic into a single Rust workspace paired with a native SwiftUI iOS/iPadOS client (zero Android, zero Flutter/Dart, zero Deno Edge Functions):
+## Contents
 
-1. **Stage A Supabase Postgres, Fail-Closed RLS, and GoTrue MFA (`supabase/`)**
-   - Preserves 100% schema compatibility with the live Chairside database via verbatim migrations [`0001_initial_schema.sql`](supabase/migrations/0001_initial_schema.sql) through [`0008_pipeline_audit_fixes.sql`](supabase/migrations/0008_pipeline_audit_fixes.sql) and [`supabase/config.toml`](supabase/config.toml) (with Deno Edge Function blocks removed).
-   - Retains fail-closed Row Level Security, the 23-column `public.published_stories` (`security_invoker = true`) public reader view with column-level `SELECT` privilege lockdown (`status = 'published' AND retraction_status = 'clear'`), `public.send_quiet_nod` revocation, `public.editor_allowlist`, GoTrue Email OTP and TOTP `aal2` MFA, atomic `public.admin_transition_story`, `public.requeue_vet_failed_candidates`, `public.expire_stale_pending_candidates`, `public.purge_expired_raw_candidate_texts`, and `public.sources` fetch health telemetry.
+- [Architecture at a glance](#architecture-at-a-glance)
+- [Crates and targets](#crates-and-targets)
+- [What the code guarantees](#what-the-code-guarantees)
+- [Verification](#verification)
+- [Maintaining Chairside without a Mac](#maintaining-chairside-without-a-mac)
+- [Documentation index](#documentation-index)
+- [Repository layout](#repository-layout)
+- [License](#license)
 
-2. **Shared Clinical & Editorial Source of Truth (`crates/chairside-types`, `crates/chairside-validator`)**
-   - `chairside-types` defines canonical clinical enums (13 `cancer_tag` categories, `evidence_stage`, `jurisdiction`, `approval_pathway`, `editorial_status`, `retraction_status`, `license_tier`), story/edition payloads, glossary terms (`assets/clinical/clinical_terms.json`), and the 4 WCAG-verified warm color palettes.
-   - `chairside-validator` enforces deterministic clinical and editorial validation across both automated vetting and human workbench edits: verbatim `https://` source URL locking, all 12 banned hype/martial stem rules, straight-quote and zero-exclamation/zero-dash typography checks, strict word/sentence budgets, normalized numeric/phase/stage/HR-complement/duration/comparator grounding, sentence-level endpoint family attribution (`OS`, `PFS`, `EFS`, `RESPONSE`, `SAFETY_AE`), mandatory absolute efficacy metric pairing (including Layer 1 self-containment), deterministic OS survival / marginal surrogate score ceilings, and the code-enforced rubric gate (`composite >= 76`, `evidence_stage >= 15`, `constructive_hope >= 18`, `hard_fail_triggered == false`).
+## Architecture at a glance
 
-3. **Zero-JS Public Site & Static Editorial Workbench (`crates/chairside-site-gen`, `site/`, `admin/`)**
-   - Produces zero-JavaScript public HTML pages (`/`, `/privacy`, `/editorial-standards`) protected by `Content-Security-Policy: default-src 'none'; script-src 'none'; ...` in [`site/_headers`](site/_headers), alongside brand icons (`site/favicon.png`, `site/icons/*`) and `robots.txt` (`Disallow: /admin/`).
-   - Bundles `/admin/` ("The Editor"), the authenticated Clinical Review Workbench supporting offline `?demo=1` inspection and live Supabase GoTrue Email OTP + TOTP `aal2` sign-in.
+```mermaid
+flowchart LR
+  subgraph Sources["4 public source lanes"]
+    S1["Regulatory and safety (12)"]
+    S2["Peer-reviewed literature (7)"]
+    S3["ClinicalTrials.gov v2 (1)"]
+    S4["NCI, ESMO, MASCC (6)"]
+  end
 
-4. **Native Rust Clinical Ingestion & Vetting CLI (`crates/chairside-pipeline`)**
-   - Runs directly inside GitHub Actions cron (`ingest`, `vet`, `retractions`) without Deno Edge Function wall-clock constraints.
-   - Enforces word-boundary human-cohort prefiltering, freshness windows (`30d` standard, `90d` guidelines/Cochrane/systematic reviews), `url:<sha256>` and `DOI`/`NCT`/`PMID` cluster deduplication with primary-authority promotion, Crossref/Retraction Watch DOI integrity checks, Europe PMC PMID-to-NCT lookup, ClinicalTrials.gov v2 status/primary-outcome verification, XML-escaped `<untrusted_candidate_data>` prompt boundaries, the `$0` free-tier closed-access copyright guard (`free_tier_closed_access_manual_draft`), and 14-day post-decision TDM abstract purging.
+  subgraph Actions["GitHub Actions"]
+    PIPE["chairside-pipeline: ingest, vet, check-retractions"]
+    VAL1["chairside-validator"]
+    PIPE --> VAL1
+  end
 
-5. **Stateless Cloudflare Worker Admin API (`crates/chairside-admin-api`)**
-   - Compiles to `wasm32-unknown-unknown` via `workers-rs` to serve same-origin `/api/admin/*` endpoints.
-   - Verifies Supabase GoTrue JWTs, `public.editor_allowlist` membership, and TOTP `aal2` MFA on every write, re-runs `chairside-validator` server-side (incorporating `editor_grounding_notes`), and executes atomic editorial decisions through `public.admin_transition_story` with `expected_updated_at` optimistic concurrency.
+  subgraph Supabase["Stage A Supabase"]
+    DB[("Postgres + fail-closed RLS")]
+    GT["GoTrue: Email OTP + TOTP aal2"]
+  end
 
-6. **Synchronous `UniFFI` Rust Core & Native SwiftUI iOS/iPadOS App (`crates/chairside-core`, `ios/`)**
-   - `chairside-core` exposes synchronous `UniFFI` bindings (`ChairsideCoreKit`) for zero-PII edition parsing, on-device diagnosis/Saved filtering, deterministic glossary matching, saved story snapshot reconciliation, and local comfort/visit-prep state.
-   - `ios/` (generated via XcodeGen for `com.readchairside.app`) renders bundled offline typography (`assets/fonts/SourceSerif4.ttf`, `AtkinsonHyperlegibleNext.ttf`, `AtkinsonHyperlegibleMono.ttf`), 4 glare-free warm palettes, one-handed bottom thumb-bar ergonomics, VoiceOver semantics, and `3.1x` Dynamic Type reflow down to `320x568` points.
+  subgraph Cloudflare["Cloudflare Workers"]
+    ST["Static Assets: zero-JS site + /admin/ workbench"]
+    ADM["chairside-admin-api (workers-rs)"]
+    VAL2["chairside-validator (wasm32)"]
+    ADM --> VAL2
+  end
 
----
+  subgraph Device["iPhone and iPad"]
+    APP["SwiftUI app"]
+    CORE["chairside-core (UniFFI)"]
+    APP --> CORE
+  end
 
-## Locked Privacy, Clinical, and UX Invariants
-
-- **Zero PII & Apple `Data Not Collected`:** Single unparameterized `GET /rest/v1/published_stories?order=edition_date.desc,published_at.desc&limit=360` request; zero user accounts, analytics SDKs, advertising IDs, crash beacons, or WebSocket co-presence; `public.send_quiet_nod` revoked from `public`, `anon`, and `authenticated`; `PrivacyInfo.xcprivacy` sets `NSPrivacyTracking = false` with `CA92.1` (`UserDefaults`).
-- **`NSUserDefaults` `v1` Key Compatibility:** Preserves `chairside_comfort_preferences_v1`, `chairside_nodded_ids_v1`, `chairside_saved_ids_v1`, `chairside_saved_snapshots_v1`, and `chairside_visit_note_v1` (with seamless legacy `flutter.` prefix migration fallback), while storing the offline cache at `chairside_cached_edition_v2.json` in the app Caches/temporary directory excluded from iCloud Backup.
-- **Release Fail-Fast Safety:** Release builds require valid `https://` `SUPABASE_URL` and `SUPABASE_ANON_KEY` and never fall back silently to [`assets/fixtures/sample_edition.json`](assets/fixtures/sample_edition.json) (reserved strictly for automated tests and `#if DEBUG` previews).
-- **Finite Session Cap `6` & Supportive-Care Reserve:** Every reading session caps at `6` stories ending on `EndOfFeedCard` ("You're all caught up for today. Rest easy."), and each `edition_date` caps at `6` clear published stories with dynamic `2`-slot supportive-care reservation.
-- **Four Warm Palettes (Zero `#FFFFFF`, Zero Hospital Blue):** `Warm Dark` (`#1A1715` canvas, `#24201D` card, `#2E2925` well), `Warm Paper` (`#EFE8DC` canvas, `#F8F3EB` card, `#E6DEC9` well), `Warm Dark High Contrast`, and `Warm Paper High Contrast` — all meeting `primaryText >= 7.0:1`, `secondaryText >= 6.5:1` on canvas, and `controlBorder >= 3.0:1` (WCAG 2.2 SC 1.4.11).
-- **Infusion-Chair Ergonomics & `3.1x` Dynamic Type:** Offline bundled fonts only (`assets/fonts/`), `>= 52pt` action pills, `>= 56pt` left/right-handed bottom thumb-bar controls, zero interactive controls in the top 25% masthead zone, and overflow-free layout at `3.1x` Dynamic Type on `320x568` viewports.
-
-See [`AGENTS.md`](AGENTS.md) for full contributor guardrails and enforcement rules.
-
----
-
-## Repository Layout
-
-```text
-.
-├── AGENTS.md                  # Non-negotiable architectural, privacy, clinical, and UX guardrails
-├── Cargo.toml                 # Rust 2024 workspace with strict safety & Clippy lints
-├── Cargo.lock                 # Locked workspace dependency graph
-├── rust-toolchain.toml        # Pinned stable Rust toolchain (rustfmt, clippy, wasm32-unknown-unknown)
-├── wrangler.jsonc             # Cloudflare Workers Static Assets (./dist_site) + /api/admin/* routing
-├── crates/
-│   ├── chairside-types/       # Canonical clinical enums, models, glossary types, and palette tokens
-│   ├── chairside-validator/   # Deterministic numeric/HR/OS grounding, 12 banned stems, rubric gates
-│   ├── chairside-site-gen/    # Zero-JS public HTML + /admin/ static bundle generator
-│   ├── chairside-pipeline/    # Native Rust GitHub Actions CLI (ingest, vet, retractions)
-│   ├── chairside-admin-api/   # Cloudflare Worker (workers-rs) for /api/admin/*
-│   └── chairside-core/        # Synchronous UniFFI Rust core for iOS/iPadOS
-├── assets/
-│   ├── clinical/              # clinical_terms.json (30 plain-English oncology glossary definitions)
-│   ├── fixtures/              # sample_edition.json (automated tests & #if DEBUG previews only)
-│   ├── fonts/                 # SourceSerif4, AtkinsonHyperlegibleNext, AtkinsonHyperlegibleMono + OFL.txt
-│   └── icons/                 # Verified opaque RGB iOS AppIcon.appiconset PNGs
-├── site/                      # Public zero-JS copy, styles, favicons/icons, robots.txt, and _headers CSP
-├── admin/                     # Clinical Review Workbench ("The Editor") static baseline
-├── ios/
-│   ├── project.yml            # XcodeGen spec (the .xcodeproj is generated, never committed)
-│   ├── Config/                # Chairside.xcconfig (build-time Supabase URL/anon key, version)
-│   ├── ChairsideApp/          # Swift 6 SwiftUI app: App/, Core/, Design/, Views/, Resources/
-│   ├── ChairsideAppTests/     # XCTest: v1 + flutter. migration, v2 cache, Release fail-fast
-│   ├── ChairsideAppUITests/   # XCUITest: AX5 + 1.4x reflow, save/question persistence, labels
-│   └── Packages/
-│       └── ChairsideCoreKit/  # Swift 6 Package wrapping ChairsideCore.xcframework + UniFFI Swift bindings
-├── docs/
-│   └── CUTOVER_CHECKLIST.md   # Phase 6 switchover runbook (dry run, Worker, crons, TestFlight)
-├── tools/
-│   ├── build_ios_xcframework.sh # Deterministic Apple XCFramework + Swift 6 UniFFI bindings builder
-│   ├── pick_ios_simulator.py  # CI helper: most compact available iPhone simulator
-│   └── verify_ios_resources.py # Linux checks: privacy manifest, Info.plist, icons, project spec
-└── supabase/
-    ├── config.toml            # Stage A Supabase project configuration (zero Deno Edge Functions)
-    ├── migrations/            # 0001_initial_schema.sql .. 0008_pipeline_audit_fixes.sql (verbatim)
-    └── seed/                  # 0001_sources_and_sample_stories.sql
+  Sources -->|"HTTPS, SSRF-safe"| PIPE
+  PIPE -->|"service_role"| DB
+  ADM -->|"worker::Fetch, service_role"| DB
+  ADM --> GT
+  APP -->|"GET /rest/v1/published_stories (limit=360)"| DB
 ```
 
----
+The pipeline drafts candidate stories from public records and runs deterministic checks before and after a language model. Editors review drafts in the `/admin/` workbench, and every edit is re-validated by the same Rust validator compiled to WebAssembly inside the Worker. Readers' apps make one identical, unparameterized request and do all personalization on the device. Details: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
-## Local Verification
+## Crates and targets
 
-Ensure stable Rust with `rustfmt`, `clippy`, and `wasm32-unknown-unknown` is installed (configured automatically via [`rust-toolchain.toml`](rust-toolchain.toml)), then run:
+| Crate or target | Role | Compile target | Key invariants |
+| --- | --- | --- | --- |
+| [`chairside-types`](crates/chairside-types) | Shared clinical enums, story payloads, field limits, palette tokens | Host, `wasm32-unknown-unknown`, iOS | 13 `cancer_tag` values; 23 public columns; `SESSION_CAP = 6`; `FEED_FETCH_LIMIT = 360` |
+| [`chairside-validator`](crates/chairside-validator) | Prefilter, post-validator, deterministic scorer, rubric gate | Host, `wasm32-unknown-unknown` | 12 banned stems; numeric, unit, endpoint, and comparator grounding; `composite >= 76`, `evidence >= 15`, `hope >= 18` |
+| [`chairside-pipeline`](crates/chairside-pipeline) | `ingest`, `vet`, `check-retractions` CLI | Linux on GitHub Actions | SSRF-safe DNS pinning; free-tier closed-access guard; 14-day raw text purge; `--dry-run` with zero writes |
+| [`chairside-admin-api`](crates/chairside-admin-api) | Same-origin `/api/admin/*` Worker (`worker` 0.9.0) | `wasm32-unknown-unknown` | GoTrue JWT check, fail-closed `editor_allowlist`, `aal2` on writes, exact-origin CSRF, `expected_updated_at` |
+| [`chairside-site-gen`](crates/chairside-site-gen) | Static site and `/admin/` bundle generator and verifier | Host | Zero `<script>` on public pages; `script-src 'none'`; exact Supabase `connect-src` on `/admin/` |
+| [`chairside-core`](crates/chairside-core) | Synchronous UniFFI 0.33 client core | `aarch64-apple-ios`, `aarch64-apple-ios-sim` | 52 synchronous exports, `Sendable` records, no network, clock, or filesystem calls |
+| [`ios/`](ios) | SwiftUI app generated by XcodeGen | iOS and iPadOS 17.0, Swift 6 strict concurrency | `Data Not Collected` privacy manifest; four warm palettes; AX5 plus 1.4x text |
+| [`supabase/`](supabase) | Schema, RLS, RPCs, seed | PostgreSQL | Migrations `0001` to `0008` kept verbatim; 23-column `security_invoker` reader view |
+
+## What the code guarantees
+
+These are enforced by code and tests, not by convention. Each links to where it is checked.
+
+**Privacy**
+
+- The app sends exactly one request: `GET /rest/v1/published_stories?order=edition_date.desc,published_at.desc&limit=360` with only the `apikey` and `Authorization` headers, through a cookieless ephemeral `URLSession`. Filters, saved stories, nods, clinic questions, and visit notes never leave the device. ([privacy guide](docs/PRIVACY_AND_SECURITY.md#client-zero-pii-design))
+- `PrivacyInfo.xcprivacy` declares no tracking, no collected data types, and only the `UserDefaults` API with reason `CA92.1`. Release builds fail fast on a missing or non-`https://` Supabase configuration and never fall back to sample data. ([iOS resource checks](tools/verify_ios_resources.py))
+- `public.send_quiet_nod` is revoked from `public`, `anon`, and `authenticated`; the public view exposes 23 columns of `published` and `clear` rows only.
+
+**Clinical accuracy**
+
+- Every number in a draft must appear in the source text with the same unit and endpoint family; hazard-ratio complements are allowed only in sentences framed as relative risk; relative reductions require an absolute figure, in Layer 1 when the headline uses them. ([pipeline guide](docs/CLINICAL_VALIDATION_AND_PIPELINE.md#post-validation))
+- Final scores are `min(code score, model score)`. Surrogate-only results with small gains are capped below the gate, and overall survival claims are verified sentence by sentence (with an oral-dosing "per os" guard). ([scoring](docs/CLINICAL_VALIDATION_AND_PIPELINE.md#deterministic-scoring-and-the-rubric-gate))
+- Withdrawn, suspended, and futility-terminated trials are quarantined before any model call; a weekly four-channel sweep pulls retracted or withdrawn stories from the feed. ([retraction sweep](docs/CLINICAL_VALIDATION_AND_PIPELINE.md#weekly-retraction-sweep))
+- Closed-access publisher text is never sent to a free-tier model, and stored non-public text is purged 14 days after the editorial decision. ([copyright guard](docs/CLINICAL_VALIDATION_AND_PIPELINE.md#copyright-and-data-minimization))
+
+**Accessibility**
+
+- Four warm palettes with no `#FFFFFF` and a blue-channel ceiling of `b <= max(r, g) + 0.08`; primary text at least 7.0:1 on every surface, secondary text at least 6.5:1 on the canvas, control borders at least 3.0:1. ([palettes](docs/IOS_ACCESSIBILITY_AND_UNIFFI.md#warm-palettes-and-contrast))
+- Action pills at least 52 pt tall, bottom thumb-bar targets at least 56 pt, nothing tappable in the top quarter of the screen, layout tested at AX5 Dynamic Type plus the 1.4x in-app scale. ([ergonomics](docs/IOS_ACCESSIBILITY_AND_UNIFFI.md#infusion-chair-ergonomics))
+
+**Code safety**
+
+- `unsafe_code = "forbid"` and Clippy `deny` on `unwrap_used`, `expect_used`, `todo`, `unimplemented`, and `dbg_macro` across all six crates; CI treats every warning as an error. ([lint policy](docs/ARCHITECTURE.md#safety-and-lint-policy))
+
+## Verification
+
+`cargo test --workspace --locked` runs 93 Rust tests:
+
+| Crate | Tests |
+| --- | --- |
+| `chairside-validator` | 43 |
+| `chairside-admin-api` | 13 |
+| `chairside-pipeline` | 12 |
+| `chairside-site-gen` | 11 |
+| `chairside-core` | 9 |
+| `chairside-types` | 5 |
+
+The iOS targets add 13 XCTest and 3 XCUITest cases, run on a `macos-15` simulator in CI.
+
+Run the same gates locally (stable Rust with `rustfmt`, `clippy`, and `wasm32-unknown-unknown`, configured by [`rust-toolchain.toml`](rust-toolchain.toml)):
 
 ```bash
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace --locked
 cargo run --locked -p chairside-site-gen -- --out-dir dist_site --verify
-./tools/build_ios_xcframework.sh --bindings-only
-python3 tools/verify_ios_resources.py
+python3 -I tools/verify_ios_resources.py
 ```
 
-### iOS app (macOS, or GitHub Actions without a Mac)
+Optional on Linux: `./tools/build_ios_xcframework.sh --bindings-only` builds the Rust static library and the generated Swift bindings for inspection.
 
-The Xcode project is generated from [`ios/project.yml`](ios/project.yml) and is never committed. The `ios-verify` job in [`.github/workflows/ci.yml`](.github/workflows/ci.yml) builds it on a `macos-15` runner on every push and pull request: it builds `ChairsideCore.xcframework`, runs `xcodegen generate`, runs XCTest and XCUITest on the most compact iPhone simulator available, and builds an unsigned Release app to confirm that `sample_edition.json` is excluded. On a Mac:
+For a local iOS build on a Mac, `brew install xcodegen`, run `./tools/build_ios_xcframework.sh`, then `(cd ios && xcodegen generate)`. To point a local build at a live project, create the git-ignored `ios/Config/Secrets.xcconfig` with `CHAIRSIDE_SUPABASE_URL = https:/$()/<project-ref>.supabase.co` and `CHAIRSIDE_SUPABASE_ANON_KEY = <anon key>`. Only the public anon key belongs in the app.
 
-```bash
-brew install xcodegen
-./tools/build_ios_xcframework.sh
-(cd ios && xcodegen generate)
-open ios/Chairside.xcodeproj
+## Maintaining Chairside without a Mac
+
+The project is maintained from an iPhone or iPad. Code changes go through GitHub; all builds, including iOS, run on GitHub-hosted runners.
+
+| Need | How |
+| --- | --- |
+| Build and test the iOS app | `Chairside CI` `ios-verify` job on `macos-15`: XcodeGen generates the project from [`ios/project.yml`](ios/project.yml), then XCTest and XCUITest run on the most compact iPhone simulator |
+| Ship to TestFlight | [`release-ios.yml`](.github/workflows/release-ios.yml) with signing material from repository secrets in an ephemeral keychain |
+| Deploy the website and API | [`deploy-cloudflare.yml`](.github/workflows/deploy-cloudflare.yml) |
+| Run ingest, vet, and the retraction sweep | [`cron-pipeline.yml`](.github/workflows/cron-pipeline.yml), schedules enabled at cutover |
+| Review and publish stories | `https://readchairside.com/admin/` in Safari |
+| Publish the wiki | [`sync-wiki.yml`](.github/workflows/sync-wiki.yml) mirrors [`docs/wiki/`](docs/wiki/Home.md) on every push to `main` |
+
+See [docs/OPERATIONS_AND_WORKFLOWS.md](docs/OPERATIONS_AND_WORKFLOWS.md) for the full runbook.
+
+## Documentation index
+
+| Guide | Covers |
+| --- | --- |
+| [Architecture](docs/ARCHITECTURE.md) | Topology, trust boundaries, data flows, dependency graph, lint policy, design rationale |
+| [Clinical validation and pipeline](docs/CLINICAL_VALIDATION_AND_PIPELINE.md) | 26 sources in 4 lanes, SSRF-safe fetching, prefilter, dedupe, trial integrity, copyright guard, post-validation, scoring, retraction sweep |
+| [Privacy and security](docs/PRIVACY_AND_SECURITY.md) | Threat model, network hops, on-device storage, database privileges, editor authentication, CSP, secrets |
+| [iOS accessibility and UniFFI](docs/IOS_ACCESSIBILITY_AND_UNIFFI.md) | UniFFI bridge, linkage checks, upgrade migration, typography, palettes and contrast math, ergonomics, VoiceOver |
+| [Operations and workflows](docs/OPERATIONS_AND_WORKFLOWS.md) | Workflows, secrets, editorial review, retraction and `vet_failed` handling, sources, releases, wiki publishing |
+| [Cutover checklist](docs/CUTOVER_CHECKLIST.md) | One-time switchover from the previous stack |
+| [Contributor guardrails](AGENTS.md) | Non-negotiable architecture, privacy, clinical, and accessibility rules |
+
+The [GitHub Wiki](https://github.com/radiofreelove/readchairside/wiki) presents the same material as navigable pages. Its source is in [`docs/wiki/`](docs/wiki/Home.md):
+
+| Wiki page | Source |
+| --- | --- |
+| Home | [`docs/wiki/Home.md`](docs/wiki/Home.md) |
+| Architecture Overview | [`docs/wiki/Architecture-Overview.md`](docs/wiki/Architecture-Overview.md) |
+| Clinical Validation and Scoring | [`docs/wiki/Clinical-Validation-and-Scoring.md`](docs/wiki/Clinical-Validation-and-Scoring.md) |
+| Ingestion, Vetting and Retractions | [`docs/wiki/Ingestion-Vetting-and-Retractions.md`](docs/wiki/Ingestion-Vetting-and-Retractions.md) |
+| Privacy and Security Model | [`docs/wiki/Privacy-and-Security-Model.md`](docs/wiki/Privacy-and-Security-Model.md) |
+| iOS Accessibility and UniFFI | [`docs/wiki/iOS-Accessibility-and-UniFFI.md`](docs/wiki/iOS-Accessibility-and-UniFFI.md) |
+| Web Showcase and Cloudflare Worker | [`docs/wiki/Web-Showcase-and-Cloudflare-Worker.md`](docs/wiki/Web-Showcase-and-Cloudflare-Worker.md) |
+| Operations and Cutover Runbook | [`docs/wiki/Operations-and-Cutover-Runbook.md`](docs/wiki/Operations-and-Cutover-Runbook.md) |
+
+## Repository layout
+
+```text
+.
+├── AGENTS.md                  # Contributor and agent guardrails
+├── Cargo.toml                 # Rust 2024 workspace, shared lints
+├── rust-toolchain.toml        # Stable toolchain with rustfmt, clippy, wasm32-unknown-unknown
+├── wrangler.jsonc             # Cloudflare Static Assets (dist_site/) + /api/admin/* Worker
+├── crates/
+│   ├── chairside-types/       # Shared enums, payloads, limits, palettes
+│   ├── chairside-validator/   # Prefilter, post-validator, scorer, rubric gate
+│   ├── chairside-pipeline/    # ingest, vet, check-retractions CLI
+│   ├── chairside-admin-api/   # /api/admin/* Worker (workers-rs)
+│   ├── chairside-site-gen/    # Zero-JS site and /admin/ bundle generator
+│   └── chairside-core/        # Synchronous UniFFI core for iOS
+├── assets/
+│   ├── clinical/              # clinical_terms.json (30 glossary terms)
+│   ├── fixtures/              # sample_edition.json (tests and DEBUG previews only)
+│   ├── fonts/                 # Source Serif 4, Atkinson Hyperlegible Next and Mono, OFL.txt
+│   └── icons/                 # Opaque RGB app icons
+├── site/                      # Public site styles, icons, robots.txt, _headers
+├── admin/                     # Clinical review workbench (The Editor)
+├── ios/                       # XcodeGen spec, SwiftUI app, XCTest, XCUITest, ChairsideCoreKit
+├── supabase/                  # config.toml, migrations 0001 to 0008, seed
+├── tools/                     # XCFramework builder, simulator picker, iOS resource checks
+├── docs/                      # Technical guides and the cutover checklist
+│   └── wiki/                  # GitHub Wiki source, published by sync-wiki.yml
+└── .github/workflows/         # ci, cron-pipeline, deploy-cloudflare, release-ios, sync-wiki
 ```
-
-For a local build against a live Supabase project, create the git-ignored `ios/Config/Secrets.xcconfig` with `CHAIRSIDE_SUPABASE_URL = https:/$()/<project-ref>.supabase.co` and `CHAIRSIDE_SUPABASE_ANON_KEY = <anon key>`. Only the public anon key belongs in the app.
-
-### Release and deploy workflows
-
-- [`release-ios.yml`](.github/workflows/release-ios.yml): signed archive, App Store Connect IPA export, and TestFlight upload (manual dispatch or `v*` tag).
-- [`deploy-cloudflare.yml`](.github/workflows/deploy-cloudflare.yml): `wrangler deploy` of `dist_site/` and the admin Worker (manual dispatch until cutover).
-- [`cron-pipeline.yml`](.github/workflows/cron-pipeline.yml): `chairside-pipeline` ingest, vet, and retractions (schedules enabled at cutover).
-
-See [`docs/CUTOVER_CHECKLIST.md`](docs/CUTOVER_CHECKLIST.md) for the switchover order.
-
----
 
 ## License
 
-- Software source code, Rust crates, SQL migrations, stylesheets, and build/CI configurations are licensed under the [MIT License](LICENSE).
-- Bundled offline fonts under [`assets/fonts/`](assets/fonts/) are licensed under the SIL Open Font License 1.1 ([`assets/fonts/OFL.txt`](assets/fonts/OFL.txt)).
+- Source code, SQL migrations, stylesheets, and build configuration are licensed under the [MIT License](LICENSE).
+- Bundled fonts in [`assets/fonts/`](assets/fonts/) are licensed under the SIL Open Font License 1.1 ([`OFL.txt`](assets/fonts/OFL.txt)).
