@@ -21,6 +21,8 @@ final class AccessibilityReflowUITests: XCTestCase {
     private static let statusBarAllowance: CGFloat = 44
     /// Extra distance so a tall element's edge clears the edge of the reading band.
     private static let revealMargin: CGFloat = 16
+    /// How far inside the reading band an element's centre must sit to count as in reach.
+    private static let centreInset: CGFloat = 8
     /// Drags shorter than this are swallowed by the scroll view's touch slop.
     private static let minimumDrag: CGFloat = 40
     /// Release speed (pixels per second) for a momentum flick toward a distant target.
@@ -84,12 +86,15 @@ final class AccessibilityReflowUITests: XCTestCase {
     }
 
     /// How far the content must move up (positive) or down (negative) to bring `frame` into `band`.
-    /// An element that fits but sits outside the band is aimed at the band's centre, which leaves the
-    /// most slack on both sides; elements taller than the band only need to span its middle.
+    /// An element is in reach once its centre (where XCUITest taps it) sits inside the band; one that
+    /// is not is aimed at the band's centre, which leaves the most slack on both sides because
+    /// synthesised drags never land to the point. Elements taller than the band only need to span
+    /// its middle.
     private func revealDelta(for frame: CGRect, in band: ClosedRange<CGFloat>) -> CGFloat {
         let height = band.upperBound - band.lowerBound
         if frame.height <= height {
-            if frame.maxY > band.upperBound || frame.minY < band.lowerBound {
+            let inset = min(Self.centreInset, height / 4)
+            if frame.midY < band.lowerBound + inset || frame.midY > band.upperBound - inset {
                 return frame.midY - (band.lowerBound + height / 2)
             }
             return 0
@@ -189,9 +194,10 @@ final class AccessibilityReflowUITests: XCTestCase {
         }
     }
 
-    /// Scrolls `container` until `target` sits inside the visible reading band and is hittable. The
-    /// direction and distance of every drag come from the target's frame (SwiftUI lays out every card
-    /// in the non-lazy feed, so off-screen frames are known), so the helper never wanders.
+    /// Scrolls `container` until the centre of `target` sits inside the visible reading band and the
+    /// element is hittable. The direction and distance of every drag come from the target's frame
+    /// (SwiftUI lays out every card in the non-lazy feed, so off-screen frames are known), so the
+    /// helper never wanders.
     @MainActor
     @discardableResult
     private func scrollUntilReachable(
