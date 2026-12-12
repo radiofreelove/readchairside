@@ -397,3 +397,74 @@ fn wrangler_jsonc_declares_workers_static_assets_contract() -> Result<(), SiteGe
 
     Ok(())
 }
+
+#[test]
+fn committed_site_headers_reference_matches_generated_headers() -> Result<(), SiteGenError> {
+    let repo_root = detect_repo_root()?;
+    let out = TempDistDir::new("headers-parity")?;
+    let report = build_site(&SiteBuildOptions {
+        repo_root: repo_root.clone(),
+        out_dir: out.path().to_path_buf(),
+        admin_config: AdminRuntimeConfig::default(),
+    })?;
+
+    let read = |path: PathBuf| -> Result<String, SiteGenError> {
+        fs::read_to_string(&path).map_err(|source| SiteGenError::Io { path, source })
+    };
+    let generated = read(out.path().join("_headers"))?;
+    let committed = read(repo_root.join("site/_headers"))?;
+
+    // The only generated block absent from the committed reference copy is the
+    // content-fingerprinted stylesheet cache rule, whose path changes with every CSS edit.
+    let fingerprint_block = format!(
+        "{}\n  Cache-Control: public, max-age=31536000, immutable\n\n",
+        report.styles_fingerprint_path
+    );
+    assert!(generated.contains(&fingerprint_block));
+    assert_eq!(
+        generated.replacen(&fingerprint_block, "", 1).trim_end(),
+        committed.trim_end(),
+        "site/_headers must stay byte-identical to the generated dist_site/_headers (minus the stylesheet fingerprint block)"
+    );
+    Ok(())
+}
+
+#[test]
+fn templates_are_the_sole_public_html_source_and_home_preview_is_zero_js()
+-> Result<(), SiteGenError> {
+    let repo_root = detect_repo_root()?;
+    for stale in ["index.html", "privacy.html", "editorial-standards.html"] {
+        assert!(
+            !repo_root.join("site").join(stale).exists(),
+            "site/{stale} must not exist: crates/chairside-site-gen/src/templates.rs renders every public page"
+        );
+    }
+
+    let out = TempDistDir::new("home-preview")?;
+    build_site(&SiteBuildOptions {
+        repo_root,
+        out_dir: out.path().to_path_buf(),
+        admin_config: AdminRuntimeConfig::default(),
+    })?;
+    let path = out.path().join("index.html");
+    let home = fs::read_to_string(&path).map_err(|source| SiteGenError::Io { path, source })?;
+    for required in [
+        "name=\"preview-palette\"",
+        "name=\"preview-scale\"",
+        "name=\"preview-hand\"",
+        "<details class=\"app-notes\">",
+        "Leave a quiet nod",
+        "Save for my oncologist",
+        "Curated for quiet company in the chair",
+        "You're all caught up for today. Rest easy.",
+        "https://github.com/radiofreelove/readchairside",
+        "/editorial-standards",
+        "/privacy",
+    ] {
+        assert!(
+            home.contains(required) || home.contains(&required.replace('\'', "&#39;")),
+            "home page is missing '{required}'"
+        );
+    }
+    Ok(())
+}
