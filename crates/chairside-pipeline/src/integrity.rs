@@ -8,7 +8,9 @@ use chairside_validator::count_substantive_words;
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::dedupe::{extract_all_nct_ids, strip_non_primary_sections};
+use crate::dedupe::{
+    extract_all_nct_ids, is_permissive_open_access_license, strip_non_primary_sections,
+};
 use crate::http::{
     CHAIRSIDE_USER_AGENT, HttpRequest, HttpTransport, POLITE_POOL_MAILTO, SafeFetchOptions,
     safe_fetch,
@@ -1070,6 +1072,55 @@ pub fn extract_primary_study_text_for_nct(
         segments.push(reg.as_str());
     }
     segments.join(" ")
+}
+
+/// Confirms through the Europe PMC REST search API (`EXT_ID:{pmid} AND SRC:MED`,
+/// `resultType=core`) that a PubMed article is open access under a permissive CC BY / CC BY-SA /
+/// CC0 / public-domain license, using the same [`is_permissive_open_access_license`] rule as ingest
+/// (any NC / ND modifier is rejected).
+///
+/// Returns the verified license string, or `None` when the lookup fails, the PMID is not found,
+/// `isOpenAccess != "Y"`, or the license is missing or restrictive. Failure is always fail-closed:
+/// callers keep the candidate `Restricted`.
+pub async fn verify_europe_pmc_permissive_open_access(
+    transport: &dyn HttpTransport,
+    pmid: &str,
+) -> Option<String> {
+    let clean_pmid = pmid.trim();
+    if clean_pmid.is_empty() || !clean_pmid.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let mut url =
+        url::Url::parse("https://www.ebi.ac.uk/europepmc/webservices/rest/search").ok()?;
+    url.query_pairs_mut()
+        .append_pair("query", &format!("EXT_ID:{clean_pmid} AND SRC:MED"))
+        .append_pair("format", "json")
+        .append_pair("resultType", "core")
+        .append_pair("pageSize", "1");
+    let req = HttpRequest::get(url.to_string()).with_header("Accept", "application/json");
+    let res = safe_fetch(transport, req, SafeFetchOptions::default())
+        .await
+        .ok()?;
+    if !res.is_success() {
+        return None;
+    }
+    let body: Value = serde_json::from_str(&res.body).ok()?;
+    let results = body
+        .get("resultList")
+        .and_then(|r| r.get("result"))
+        .and_then(Value::as_array)?;
+    results.iter().find_map(|row| {
+        let row_pmid = row.get("pmid").and_then(Value::as_str).map(str::trim);
+        let is_oa = row.get("isOpenAccess").and_then(Value::as_str) == Some("Y");
+        let license = row.get("license").and_then(Value::as_str);
+        (row_pmid == Some(clean_pmid) && is_oa && is_permissive_open_access_license(license)).then(
+            || {
+                license
+                    .map(|l| l.trim().to_ascii_lowercase())
+                    .unwrap_or_default()
+            },
+        )
+    })
 }
 
 /// Resolves `NCT########` identifiers linked to a PubMed `pmid` via Europe PMC's Annotations API,

@@ -2736,6 +2736,45 @@ fn is_qualifying_efficacy_submission(
     })
 }
 
+/// Builds the `openFDA` `/drug/drugsfda.json` approvals request URL for a 45-day window ending
+/// at `now`, preserving any `search` / `limit` parameters already present in `feed_url`.
+///
+/// The Lucene `search` value uses plain spaces (`" AND "`, `" TO "`) so that
+/// `Url::query_pairs_mut` form-encodes them exactly once (as `+`). Writing literal `+` here
+/// would be re-encoded to `%2B`, which `openFDA` rejects with HTTP 500 `parse_exception`.
+///
+/// # Errors
+///
+/// Returns [`PipelineError::Config`] when `feed_url` is not a valid absolute URL.
+pub fn build_openfda_approvals_url(
+    feed_url: &str,
+    now: DateTime<Utc>,
+) -> Result<Url, PipelineError> {
+    let mut url = Url::parse(feed_url)
+        .map_err(|err| PipelineError::Config(format!("invalid openFDA feed_url: {err}")))?;
+    let existing_keys: BTreeSet<String> = url.query_pairs().map(|(k, _)| k.into_owned()).collect();
+    if !existing_keys.contains("search") {
+        let cutoff = now - ChronoDuration::days(45);
+        let from_ymd = format!(
+            "{:04}{:02}{:02}",
+            cutoff.year(),
+            cutoff.month(),
+            cutoff.day()
+        );
+        let to_ymd = format!("{:04}{:02}{:02}", now.year(), now.month(), now.day());
+        url.query_pairs_mut().append_pair(
+            "search",
+            &format!(
+                "submissions.submission_status:\"AP\" AND submissions.submission_status_date:[{from_ymd} TO {to_ymd}]"
+            ),
+        );
+    }
+    if !existing_keys.contains("limit") {
+        url.query_pairs_mut().append_pair("limit", "40");
+    }
+    Ok(url)
+}
+
 /// Fetches recent NDA/BLA efficacy approvals from `openFDA` (`/drug/drugsfda.json`), enriching
 /// each application with `/drug/label.json` indications, clinical studies, boxed warnings, and adverse reactions.
 #[allow(clippy::too_many_lines)]
@@ -2743,33 +2782,7 @@ pub async fn fetch_openfda_approvals(
     source: &SourceRecord,
     ctx: &AdapterContext,
 ) -> Result<Vec<FeedItem>, PipelineError> {
-    let mut url = Url::parse(&source.feed_url)
-        .map_err(|err| PipelineError::Config(format!("invalid openFDA feed_url: {err}")))?;
-    let existing_keys: BTreeSet<String> = url.query_pairs().map(|(k, _)| k.into_owned()).collect();
-    if !existing_keys.contains("search") {
-        let cutoff = ctx.now - ChronoDuration::days(45);
-        let from_ymd = format!(
-            "{:04}{:02}{:02}",
-            cutoff.year(),
-            cutoff.month(),
-            cutoff.day()
-        );
-        let to_ymd = format!(
-            "{:04}{:02}{:02}",
-            ctx.now.year(),
-            ctx.now.month(),
-            ctx.now.day()
-        );
-        url.query_pairs_mut().append_pair(
-            "search",
-            &format!(
-                "submissions.submission_status:\"AP\"+AND+submissions.submission_status_date:[{from_ymd}+TO+{to_ymd}]"
-            ),
-        );
-    }
-    if !existing_keys.contains("limit") {
-        url.query_pairs_mut().append_pair("limit", "40");
-    }
+    let url = build_openfda_approvals_url(&source.feed_url, ctx.now)?;
 
     let raw = fetch_with_timeout(
         ctx,

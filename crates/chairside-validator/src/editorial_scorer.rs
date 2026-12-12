@@ -158,7 +158,7 @@ define_regex!(
 );
 define_regex!(
     GUIDELINE_SOURCE_RE,
-    r"(?i)(?-u:\b)(?:clinical\s+practice\s+guideline|(?:ASCO|ESMO|NCCN|NICE|ASTRO|SGO|ASH)\s+(?:clinical\s+)?(?:practice\s+)?guideline|consensus\s+(?:guideline|recommendation)|technology\s+appraisal\s+guidance|systematic\s+review\s+and\s+meta-analysis)(?-u:\b)"
+    r"(?i)(?-u:\b)(?:clinical\s+practice\s+(?:guideline|statements?)|(?:ASCO|ESMO|NCCN|NICE|ASTRO|SGO|ASH|MASCC(?:\s*/\s*ISOO)?|ONS|SIO|Multinational\s+Association\s+of\s+Supportive\s+Care\s+in\s+Cancer)\s+(?:clinical\s+)?(?:practice\s+)?(?:guideline|recommendation|consensus\s+statements?|statements?)|consensus\s+(?:guideline|recommendation|statements?)|technology\s+appraisal\s+guidance|systematic\s+review\s+and\s+meta-analysis)(?-u:\b)"
 );
 define_regex!(
     PHASE_3_RE,
@@ -781,6 +781,12 @@ fn resolve_verified_evidence_stage(
             stage = EvidenceStage::SupportiveCareGuideline;
         } else if is_phase1 {
             stage = EvidenceStage::Phase1Trial;
+        } else if is_supportive && is_randomized {
+            // Unphased randomized supportive-care / survivorship trials (behavioral, eHealth,
+            // exercise, nutrition) are routinely published without a Phase label. Route them to
+            // the supportive-care tier, whose scorer already rewards `flags.is_randomized`,
+            // instead of mislabelling them as observational real-world outcomes.
+            stage = EvidenceStage::SupportiveCareGuideline;
         } else {
             stage = EvidenceStage::RealWorldOutcomes;
         }
@@ -791,6 +797,8 @@ fn resolve_verified_evidence_stage(
     {
         if is_phase1 {
             stage = EvidenceStage::Phase1Trial;
+        } else if is_supportive && is_randomized {
+            stage = EvidenceStage::SupportiveCareGuideline;
         } else if is_observational {
             stage = EvidenceStage::RealWorldOutcomes;
         }

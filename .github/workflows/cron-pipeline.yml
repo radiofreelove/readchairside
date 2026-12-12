@@ -182,12 +182,20 @@ jobs:
           EXIT_CODE=$?
           set -e
 
+          # Dry runs keep a per-candidate `results` audit trail. Each entry is projected to IDs,
+          # statuses, rule codes, and warnings only, so no candidate title, abstract, or draft
+          # prose is ever printed to the Actions log.
+          RESULTS_FILTER='[]'
+          if [ "${DRY_RUN}" = "true" ]; then
+            RESULTS_FILTER='[(.results // [])[] | {candidateId, status, ingestStatus, errors: (.errors // []), warnings: (.warnings // [])}]'
+          fi
+
           if jq -e . "$OUT_FILE" >/dev/null 2>&1; then
-            jq '{status, error, dryRun, processed, inReview, quarantined, expiredStale, vetFailed, requeuedVetFailed, rateLimitedDeferred, upstreamDeferred, transientOutputDeferred, wallClockReached, deferredRemaining}' "$OUT_FILE"
+            jq "{status, error, dryRun, processed, inReview, quarantined, expiredStale, vetFailed, requeuedVetFailed, rateLimitedDeferred, upstreamDeferred, transientOutputDeferred, wallClockReached, deferredRemaining, results: ${RESULTS_FILTER}}" "$OUT_FILE"
             {
               echo "### chairside-pipeline vet (exit ${EXIT_CODE})"
               echo '```json'
-              jq '{status, error, dryRun, processed, inReview, quarantined, expiredStale, vetFailed, rateLimitedDeferred, upstreamDeferred, transientOutputDeferred, wallClockReached}' "$OUT_FILE"
+              jq "{status, error, dryRun, processed, inReview, quarantined, expiredStale, vetFailed, rateLimitedDeferred, upstreamDeferred, transientOutputDeferred, wallClockReached, results: ${RESULTS_FILTER}}" "$OUT_FILE"
               echo '```'
             } >> "$GITHUB_STEP_SUMMARY"
           else

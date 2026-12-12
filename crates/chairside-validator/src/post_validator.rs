@@ -130,7 +130,17 @@ define_regex!(
 );
 define_regex!(
     STAGE_PHRASE_RE,
-    r"(?i)(?-u:\b)stages?\s+(iv|i{1,3}|[1-4])([a-c])?(?:\s*(?:/|-|(?-u:\b)to(?-u:\b)|(?-u:\b)and(?-u:\b))\s*(?:stage\s+)?(iv|i{1,3}|[1-4])([a-c])?)?(?-u:\b)"
+    r"(?i)(?-u:\b)stages?\s+(iv|i{1,3}|[1-4])([a-c])?(?:\s*(?:/|-|\x{2013}|\x{2014}|(?-u:\b)to(?-u:\b)|(?-u:\b)and(?-u:\b))\s*(?:stage\s+)?(iv|i{1,3}|[1-4])([a-c])?)?(?-u:\b)"
+);
+// Source-side stage enumerations such as "Stage II, IIIA, and IIIB" or "stages I-II or IIIA":
+// every listed numeral becomes a groundable `stage:` endpoint token (expand_sub_labels only).
+define_regex!(
+    STAGE_LIST_RE,
+    r"(?i)(?-u:\b)stages?\s+((?:iv|i{1,3}|[1-4])[a-c]?(?:(?:\s*(?:,|/|-|\x{2013}|\x{2014}|;)\s*(?:(?:and|or)\s+)?|\s+(?:and|or|to)\s+)(?:stage\s+)?(?:iv|i{1,3}|[1-4])[a-c]?)+)(?-u:\b)"
+);
+define_regex!(
+    STAGE_LIST_TOKEN_RE,
+    r"(?i)(?-u:\b)(iv|i{1,3}|[1-4])([a-c])?(?-u:\b)"
 );
 define_regex!(RAW_NUMBER_TOKEN_RE, r"[0-9]+(?:,[0-9]{3})*(?:\.[0-9]+)?");
 define_regex!(TRAILING_NONZERO_DEC_ZEROS_RE, r"(\.[0-9]*?[1-9])0+$");
@@ -356,6 +366,8 @@ pub(crate) fn all_post_validator_regexes() -> Vec<&'static CompiledRegex> {
         &MULTI_SPACE_TAB_RE,
         &PHASE_PHRASE_RE,
         &STAGE_PHRASE_RE,
+        &STAGE_LIST_RE,
+        &STAGE_LIST_TOKEN_RE,
         &RAW_NUMBER_TOKEN_RE,
         &TRAILING_NONZERO_DEC_ZEROS_RE,
         &TRAILING_ALL_DEC_ZEROS_RE,
@@ -602,6 +614,25 @@ pub struct ExtractedPhasesAndNumbers {
     pub numbers: BTreeSet<String>,
 }
 
+/// Returns `true` when `phase` is a draft stage range `stage:X-Y` whose two endpoints
+/// (`stage:X` and `stage:Y`) both appear in the source-side `source_phases` set, e.g. a source
+/// listing "Stage II, IIIA, and IIIB" grounds a draft "stages II to IIIB". Each endpoint is
+/// still checked on its own by the caller, so a range never grounds an absent stage.
+#[must_use]
+pub fn is_stage_range_grounded_by_endpoints(phase: &str, source_phases: &BTreeSet<String>) -> bool {
+    let Some(range) = phase.strip_prefix("stage:") else {
+        return false;
+    };
+    let Some((start, end)) = range.split_once('-') else {
+        return false;
+    };
+    if start.is_empty() || end.is_empty() || end.contains('-') {
+        return false;
+    }
+    source_phases.contains(&format!("stage:{start}"))
+        && source_phases.contains(&format!("stage:{end}"))
+}
+
 /// Extracts canonical clinical Phase/Stage tokens (preventing Roman/Arabic phase leakage into bare numbers)
 /// and canonicalized numeric tokens.
 #[must_use]
@@ -638,6 +669,26 @@ pub fn extract_phases_and_numbers(
         }
         String::from("Phase ")
     });
+
+    if options.expand_sub_labels {
+        for caps in re_captures_all(&STAGE_LIST_RE, &phase_stripped) {
+            let Some(list) = caps.get(1) else {
+                continue;
+            };
+            for tok in re_captures_all(&STAGE_LIST_TOKEN_RE, list.as_str()) {
+                let numeral = tok.get(1).map_or("", |m| m.as_str());
+                let sub = tok.get(2).map(|m| m.as_str());
+                phases.insert(format!(
+                    "stage:{}",
+                    normalize_clinical_numeral_token(numeral, sub)
+                ));
+                phases.insert(format!(
+                    "stage:{}",
+                    normalize_clinical_numeral_token(numeral, None)
+                ));
+            }
+        }
+    }
 
     let stage_stripped = re_replace_all_with(&STAGE_PHRASE_RE, &phase_stripped, |caps| {
         let first = caps.get(1).map_or("", |m| m.as_str());
@@ -1660,7 +1711,9 @@ pub fn validate_draft(
             let draft_extracted =
                 extract_phases_and_numbers(value, ExtractNumbersOptions::default());
             for phase in &draft_extracted.phases {
-                if !source_expanded.phases.contains(phase) {
+                if !source_expanded.phases.contains(phase)
+                    && !is_stage_range_grounded_by_endpoints(phase, &source_expanded.phases)
+                {
                     errors.push(format!("{name}:ungrounded_number:{phase}"));
                 }
             }

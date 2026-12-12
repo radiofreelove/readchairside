@@ -30,7 +30,7 @@ use crate::http::{BoxFuture, HttpRequest, HttpTransport, SafeFetchOptions, Sleep
 use crate::integrity::{
     ClinicalTrialPublicSummary, check_clinical_trial_integrity, check_crossref_integrity,
     extract_primary_study_text_for_nct, fetch_clinical_trial_study_and_integrity,
-    resolve_nct_ids_from_pmid, sanitize_ascii_prose,
+    resolve_nct_ids_from_pmid, sanitize_ascii_prose, verify_europe_pmc_permissive_open_access,
 };
 use crate::prompt::{
     CandidatePromptInput, SCIENCE_EDITOR_SYSTEM_PROMPT, build_science_editor_user_prompt,
@@ -930,6 +930,59 @@ pub fn resolve_candidate_license_tier(candidate: &VetCandidateRow) -> LicenseTie
     LicenseTier::Restricted
 }
 
+/// Default retention window ingest schedules for every `Restricted` row
+/// (`raw_text_purge_after = fetched_at + 14 days`).
+const INGEST_DEFAULT_PURGE_DAYS: i64 = 14;
+
+/// Returns `true` when `raw_text_purge_after` is an explicit override rather than the automatic
+/// ingest schedule. Ingest stamps every `Restricted` row with `fetched_at + 14 days`, so only a
+/// timestamp that differs from that default (by more than one second), or one that cannot be
+/// compared against `fetched_at`, counts as an override.
+#[must_use]
+pub fn has_explicit_raw_text_purge_override(candidate: &VetCandidateRow) -> bool {
+    let Some(purge_raw) = candidate
+        .raw_text_purge_after
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return false;
+    };
+    let parse = |raw: &str| DateTime::parse_from_rfc3339(raw.trim()).ok();
+    let (Some(purge_at), Some(fetched_at)) = (
+        parse(purge_raw),
+        candidate.fetched_at.as_deref().and_then(parse),
+    ) else {
+        return true;
+    };
+    let drift = (purge_at - fetched_at) - ChronoDuration::days(INGEST_DEFAULT_PURGE_DAYS);
+    drift.num_milliseconds().abs() > 1_000
+}
+
+/// Returns `true` when a `Restricted` PubMed (`pubmed.ncbi.nlm.nih.gov`) candidate may be
+/// re-checked against Europe PMC for a permissive CC BY / CC0 open-access license before the
+/// free-tier copyright guard holds it: no explicit `raw_text_purge_after` override (see
+/// [`has_explicit_raw_text_purge_override`]) and not marked `is_open_access = false`.
+#[must_use]
+pub fn is_europe_pmc_open_access_rescue_eligible(candidate: &VetCandidateRow) -> bool {
+    if resolve_candidate_license_tier(candidate) != LicenseTier::Restricted {
+        return false;
+    }
+    let is_pubmed = Url::parse(&candidate.external_url)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_ascii_lowercase))
+        .is_some_and(|h| h == "pubmed.ncbi.nlm.nih.gov" || h == "www.ncbi.nlm.nih.gov");
+    if !is_pubmed {
+        return false;
+    }
+    let marked_closed = candidate
+        .extracted_ids
+        .as_ref()
+        .and_then(|e| e.is_open_access)
+        == Some(false);
+    !marked_closed && !has_explicit_raw_text_purge_override(candidate)
+}
+
 /// Stable-sorts claimed candidates by [`LicenseTier::vet_queue_priority`]
 /// (`PublicDomain` -> `OpenAccess` -> `Restricted`).
 #[must_use]
@@ -1223,10 +1276,6 @@ pub async fn vet_candidate(
     candidate: &VetCandidateRow,
     deps: &VetCandidateDeps<'_>,
 ) -> Result<VetOutcome, LlmError> {
-    let license_tier = resolve_candidate_license_tier(candidate);
-    let is_restricted_free_tier =
-        !deps.llm_paid_zero_retention && license_tier == LicenseTier::Restricted;
-
     let title_str = candidate.title.as_deref().unwrap_or("");
     let primary_study_text =
         extract_primary_study_text_for_nct(title_str, &candidate.raw_text, &candidate.external_url);
@@ -1242,6 +1291,30 @@ pub async fn vet_candidate(
         .and_then(|e| e.pmid.clone())
         .or_else(|| extract_pmid(&primary_study_text));
 
+    let mut pre_warnings: Vec<String> = Vec::new();
+
+    // Free-tier Europe PMC open-access rescue: a Restricted PubMed record whose Europe PMC
+    // metadata confirms `isOpenAccess = Y` under a permissive CC BY / CC0 license (the ingest OA
+    // rule) is treated as OpenAccess, so genuinely open papers are not held as
+    // `free_tier_closed_access_manual_draft`. Any lookup failure keeps it Restricted.
+    let mut license_tier = resolve_candidate_license_tier(candidate);
+    if !deps.llm_paid_zero_retention
+        && !deps.skip_external_integrity_checks
+        && is_europe_pmc_open_access_rescue_eligible(candidate)
+        && let Some(ref pmid_val) = pmid
+        && let Some(license) =
+            verify_europe_pmc_permissive_open_access(deps.transport, pmid_val).await
+    {
+        license_tier = LicenseTier::OpenAccess;
+        let label = license
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+            .collect::<String>();
+        pre_warnings.push(format!("license_rescue:europe_pmc_open_access:{label}"));
+    }
+    let is_restricted_free_tier =
+        !deps.llm_paid_zero_retention && license_tier == LicenseTier::Restricted;
+
     let mut nct_set: BTreeSet<String> = candidate
         .extracted_ids
         .as_ref()
@@ -1252,7 +1325,6 @@ pub async fn vet_candidate(
         nct_set.insert(nct);
     }
 
-    let mut pre_warnings: Vec<String> = Vec::new();
     let mut pre_hard_fail_reasons: Vec<String> = Vec::new();
     let mut registered_outcomes: Vec<String> = Vec::new();
     let mut ct_public_summaries: Vec<ClinicalTrialPublicSummary> = Vec::new();
@@ -1483,6 +1555,10 @@ pub struct VetCandidateResultEntry {
     pub status: String,
     pub ingest_status: String,
     pub errors: Vec<String>,
+    /// Non-blocking validator / integrity warnings (for example the
+    /// `license_rescue:europe_pmc_open_access:*` marker). Never contains candidate prose.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 /// Structured JSON report emitted by `chairside-pipeline vet`.
@@ -1732,6 +1808,7 @@ pub async fn run_vet(
                 status: String::from("expired_stale"),
                 ingest_status: String::from("rejected_prefilter"),
                 errors: vec![String::from(reason)],
+                warnings: Vec::new(),
             });
             total_processed += 1;
             continue;
@@ -1742,7 +1819,12 @@ pub async fn run_vet(
             if paid_zero_retention {
                 break;
             }
-            if candidate_tier != LicenseTier::Restricted {
+            // Past the LLM budget only no-LLM Restricted holds proceed; a Restricted PubMed row
+            // that may be rescued as open access (and would then call the LLM) is deferred.
+            if candidate_tier != LicenseTier::Restricted
+                || (!options.skip_external_integrity_checks
+                    && is_europe_pmc_open_access_rescue_eligible(candidate))
+            {
                 continue;
             }
         }
@@ -1902,6 +1984,7 @@ pub async fn run_vet(
                         .await?;
                 }
 
+                let outcome_warnings = outcome.validator_warnings;
                 let mut combined_errors = outcome.hard_fail_reasons;
                 combined_errors.extend(outcome.validator_errors);
                 results.push(VetCandidateResultEntry {
@@ -1909,6 +1992,7 @@ pub async fn run_vet(
                     status: String::from(outcome.status.as_str()),
                     ingest_status: String::from(outcome.ingest_status.as_str()),
                     errors: combined_errors,
+                    warnings: outcome_warnings,
                 });
                 total_processed += 1;
             }
@@ -1939,6 +2023,7 @@ pub async fn run_vet(
                             status: String::from("rate_limited_429_deferred"),
                             ingest_status: String::from("pending_vet"),
                             errors: vec![error_message],
+                            warnings: Vec::new(),
                         });
                         break;
                     }
@@ -1949,6 +2034,7 @@ pub async fn run_vet(
                             status: String::from("llm_config_error"),
                             ingest_status: String::from("pending_vet"),
                             errors: vec![error_message],
+                            warnings: Vec::new(),
                         });
                         break;
                     }
@@ -1973,6 +2059,7 @@ pub async fn run_vet(
                             status: String::from("upstream_error_deferred"),
                             ingest_status: String::from("pending_vet"),
                             errors: vec![error_message],
+                            warnings: Vec::new(),
                         });
                         if consecutive_upstream_errors >= 2 {
                             break;
@@ -1999,6 +2086,7 @@ pub async fn run_vet(
                             status: String::from("transient_output_deferred"),
                             ingest_status: String::from("pending_vet"),
                             errors: vec![error_message],
+                            warnings: Vec::new(),
                         });
                         total_processed += 1;
                     }
@@ -2040,6 +2128,7 @@ pub async fn run_vet(
                                 IngestStatus::PendingVet.as_str()
                             }),
                             errors: vec![error_message],
+                            warnings: Vec::new(),
                         });
                         total_processed += 1;
                     }

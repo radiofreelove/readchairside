@@ -17,10 +17,10 @@ pub use post_validator::{
     BANNED_STEM_LABELS, ExtractNumbersOptions, ExtractedPhasesAndNumbers,
     MAX_PROMPT_RAW_TEXT_CHARS, PROMPT_TRUNCATION_MARKER, canonicalize_number_token,
     check_banned_stems, check_style_and_banned_stems, clip_raw_text_for_prompt, count_sentences,
-    count_words, extract_phases_and_numbers, has_absolute_metric, is_valid_https_url,
-    is_verbatim_https_primary_source_url, normalize_leading_decimals,
-    normalize_llm_draft_typography, normalize_llm_prose_field, strip_prompt_truncation_marker,
-    validate_correction_note, validate_draft,
+    count_words, extract_phases_and_numbers, has_absolute_metric,
+    is_stage_range_grounded_by_endpoints, is_valid_https_url, is_verbatim_https_primary_source_url,
+    normalize_leading_decimals, normalize_llm_draft_typography, normalize_llm_prose_field,
+    strip_prompt_truncation_marker, validate_correction_note, validate_draft,
 };
 pub use prefilter::{
     PrefilterInput, PrefilterResult, count_substantive_words, is_general_feed_item,

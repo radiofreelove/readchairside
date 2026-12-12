@@ -45,7 +45,8 @@ use chairside_pipeline::supabase::{
 };
 use chairside_pipeline::vet::{
     CandidateExtractedIds, HttpScienceEditorModelCaller, LlmConfig, LlmError, ModelCaller,
-    VetCandidateDeps, VetCandidateRow, VetOptions, parse_llm_http_response_payload,
+    VetCandidateDeps, VetCandidateRow, VetOptions, has_explicit_raw_text_purge_override,
+    is_europe_pmc_open_access_rescue_eligible, parse_llm_http_response_payload,
     prioritize_candidates_by_license_tier, resolve_gemini_endpoint_url, run_vet, vet_candidate,
 };
 use chairside_types::{
@@ -2500,5 +2501,272 @@ async fn opaque_sb_keys_send_apikey_only_while_legacy_jwt_keys_also_send_bearer(
         }
     }
 
+    Ok(())
+}
+
+#[test]
+fn openfda_approvals_search_query_is_encoded_once_without_literal_plus() -> TestResult {
+    let now = Utc
+        .with_ymd_and_hms(2026, 12, 12, 18, 0, 0)
+        .single()
+        .ok_or("invalid test timestamp")?;
+    let url = chairside_pipeline::ingest::build_openfda_approvals_url(
+        "https://api.fda.gov/drug/drugsfda.json",
+        now,
+    )?;
+    let query = url.query().ok_or("openFDA URL must carry a query string")?;
+
+    assert!(
+        query.contains("+AND+") || query.contains("%20AND%20"),
+        "AND must be encoded once as a space: {query}"
+    );
+    assert!(
+        query.contains("+TO+") || query.contains("%20TO%20"),
+        "TO must be encoded once as a space: {query}"
+    );
+    assert!(!query.contains("%2BAND%2B"), "double-encoded AND: {query}");
+    assert!(!query.contains("%2BTO%2B"), "double-encoded TO: {query}");
+    assert!(
+        !query.contains("%2B"),
+        "no literal plus may reach openFDA: {query}"
+    );
+    assert!(query.contains("limit=40"));
+
+    let search = url
+        .query_pairs()
+        .find(|(k, _)| k == "search")
+        .map(|(_, v)| v.into_owned())
+        .ok_or("search parameter missing")?;
+    assert_eq!(
+        search,
+        "submissions.submission_status:\"AP\" AND submissions.submission_status_date:[20261028 TO 20261212]"
+    );
+
+    // A feed_url that already pins `search` / `limit` is preserved verbatim.
+    let pinned = chairside_pipeline::ingest::build_openfda_approvals_url(
+        "https://api.fda.gov/drug/drugsfda.json?search=openfda.brand_name:DATROWAY&limit=5",
+        now,
+    )?;
+    assert_eq!(
+        pinned.query_pairs().filter(|(k, _)| k == "search").count(),
+        1
+    );
+    assert_eq!(
+        pinned.query_pairs().filter(|(k, _)| k == "limit").count(),
+        1
+    );
+    Ok(())
+}
+
+fn europe_pmc_rescue_transport(license: &'static str) -> Arc<MockHttpTransport> {
+    Arc::new(MockHttpTransport::new().with_fallback(move |req| {
+        if req
+            .url
+            .starts_with("https://www.ebi.ac.uk/europepmc/webservices/rest/search?")
+        {
+            assert!(
+                req.url.contains("EXT_ID%3A39222333+AND+SRC%3AMED"),
+                "Europe PMC query must be encoded once: {}",
+                req.url
+            );
+            return Ok(MockHttpTransport::ok_response(
+                &req.url,
+                "application/json",
+                format!(
+                    r#"{{"resultList": {{"result": [{{"pmid": "39222333", "isOpenAccess": "Y", "license": "{license}"}}]}}}}"#
+                ),
+            ));
+        }
+        Err(PipelineError::Network {
+            url: req.url.clone(),
+            message: String::from("unmocked host in rescue test"),
+            is_timeout: false,
+        })
+    }))
+}
+
+fn restricted_pubmed_rescue_candidate() -> VetCandidateRow {
+    VetCandidateRow {
+        id: String::from("cand-epmc-rescue"),
+        title: Some(String::from(
+            "Datopotamab deruxtecan versus chemotherapy in hormone receptor-positive breast cancer",
+        )),
+        external_url: String::from("https://pubmed.ncbi.nlm.nih.gov/39222333/"),
+        raw_text: String::from(
+            "OPEN_ACCESS_ABSTRACT_SENTINEL. In 732 adults with breast cancer, median progression-free survival was 6.9 versus 4.9 months.",
+        ),
+        fetched_at: Some(String::from("2026-12-10T04:53:31.129+00:00")),
+        source_published_at: Some(String::from("2026-12-08T00:00:00Z")),
+        // Ingest default: fetched_at + 14 days (not an explicit override).
+        raw_text_purge_after: Some(String::from("2026-12-24T04:53:31.129+00:00")),
+        license_tier: Some(String::from("restricted")),
+        extracted_ids: Some(CandidateExtractedIds {
+            doi: None,
+            pmid: Some(String::from("39222333")),
+            nct_ids: Vec::new(),
+            journal: Some(String::from("Lancet Oncology")),
+            is_open_access: None,
+        }),
+        ..VetCandidateRow::default()
+    }
+}
+
+struct RescueCountingCaller {
+    calls: AtomicUsize,
+    prompts: Mutex<Vec<String>>,
+}
+
+impl ModelCaller for RescueCountingCaller {
+    fn call_model<'a>(
+        &'a self,
+        _candidate: &'a VetCandidateRow,
+        prompt_input: &'a CandidatePromptInput,
+    ) -> BoxFuture<'a, Result<ScienceEditorOutput, LlmError>> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        if let Ok(mut g) = self.prompts.lock() {
+            g.push(prompt_input.raw_text.clone());
+        }
+        let out = sample_valid_editor_output("https://pubmed.ncbi.nlm.nih.gov/39222333/");
+        Box::pin(async move { Ok(out) })
+    }
+}
+
+#[test]
+fn europe_pmc_rescue_eligibility_ignores_ingest_default_purge_but_honors_overrides() {
+    let base = restricted_pubmed_rescue_candidate();
+    assert!(!has_explicit_raw_text_purge_override(&base));
+    assert!(is_europe_pmc_open_access_rescue_eligible(&base));
+
+    let mut overridden = base.clone();
+    overridden.raw_text_purge_after = Some(String::from("2026-12-13T04:53:31.129+00:00"));
+    assert!(has_explicit_raw_text_purge_override(&overridden));
+    assert!(!is_europe_pmc_open_access_rescue_eligible(&overridden));
+
+    let mut no_fetched_at = base.clone();
+    no_fetched_at.fetched_at = None;
+    assert!(has_explicit_raw_text_purge_override(&no_fetched_at));
+
+    let mut no_purge = base.clone();
+    no_purge.raw_text_purge_after = None;
+    assert!(!has_explicit_raw_text_purge_override(&no_purge));
+    assert!(is_europe_pmc_open_access_rescue_eligible(&no_purge));
+
+    let mut marked_closed = base.clone();
+    if let Some(ids) = marked_closed.extracted_ids.as_mut() {
+        ids.is_open_access = Some(false);
+    }
+    assert!(!is_europe_pmc_open_access_rescue_eligible(&marked_closed));
+
+    let mut not_pubmed = base.clone();
+    not_pubmed.external_url = String::from("https://www.nejm.org/doi/full/10.1056/NEJMoa2409999");
+    assert!(!is_europe_pmc_open_access_rescue_eligible(&not_pubmed));
+
+    let mut public_domain = base;
+    public_domain.license_tier = Some(String::from("public_domain"));
+    assert!(!is_europe_pmc_open_access_rescue_eligible(&public_domain));
+}
+
+#[tokio::test]
+async fn europe_pmc_cc_by_rescues_restricted_pubmed_candidate_from_free_tier_hold() -> TestResult {
+    let transport = europe_pmc_rescue_transport("cc by");
+    let caller = RescueCountingCaller {
+        calls: AtomicUsize::new(0),
+        prompts: Mutex::new(Vec::new()),
+    };
+    let outcome = vet_candidate(
+        &restricted_pubmed_rescue_candidate(),
+        &VetCandidateDeps {
+            model_caller: &caller,
+            transport: transport.as_ref(),
+            skip_external_integrity_checks: false,
+            llm_paid_zero_retention: false,
+        },
+    )
+    .await?;
+
+    assert_eq!(outcome.license_tier, LicenseTier::OpenAccess);
+    assert_eq!(caller.calls.load(Ordering::SeqCst), 1);
+    let prompts = caller.prompts.lock().map_err(|_| "mutex poisoned")?.clone();
+    assert!(
+        prompts
+            .iter()
+            .any(|p| p.contains("OPEN_ACCESS_ABSTRACT_SENTINEL")),
+        "rescued CC BY abstract is groundable open-access text"
+    );
+    assert!(
+        !outcome
+            .hard_fail_reasons
+            .iter()
+            .any(|r| r == FREE_TIER_MANUAL_DRAFT_REASON),
+        "CC BY open-access PubMed paper must not be held: {:?}",
+        outcome.hard_fail_reasons
+    );
+    assert!(
+        outcome
+            .validator_warnings
+            .iter()
+            .any(|w| w == "license_rescue:europe_pmc_open_access:cc_by"),
+        "{:?}",
+        outcome.validator_warnings
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn europe_pmc_nc_license_or_explicit_override_keeps_free_tier_hold() -> TestResult {
+    for (license, override_purge) in [("cc by-nc", false), ("cc by", true), ("cc0", true)] {
+        let transport = europe_pmc_rescue_transport(license);
+        let caller = RescueCountingCaller {
+            calls: AtomicUsize::new(0),
+            prompts: Mutex::new(Vec::new()),
+        };
+        let mut candidate = restricted_pubmed_rescue_candidate();
+        if override_purge {
+            candidate.raw_text_purge_after = Some(String::from("2026-12-11T00:00:00.000+00:00"));
+        }
+        let outcome = vet_candidate(
+            &candidate,
+            &VetCandidateDeps {
+                model_caller: &caller,
+                transport: transport.as_ref(),
+                skip_external_integrity_checks: false,
+                llm_paid_zero_retention: false,
+            },
+        )
+        .await?;
+        assert_eq!(outcome.license_tier, LicenseTier::Restricted, "{license}");
+        assert_eq!(caller.calls.load(Ordering::SeqCst), 0, "{license}");
+        assert_eq!(
+            outcome.hard_fail_reasons,
+            vec![FREE_TIER_MANUAL_DRAFT_REASON]
+        );
+        let hit_rest_search = transport
+            .recorded_requests()
+            .iter()
+            .any(|r| r.url.contains("/europepmc/webservices/rest/search"));
+        assert_eq!(
+            hit_rest_search, !override_purge,
+            "an explicit purge override must skip the Europe PMC license lookup"
+        );
+    }
+
+    // CC0 without an override is rescued as well.
+    let transport = europe_pmc_rescue_transport("cc0");
+    let caller = RescueCountingCaller {
+        calls: AtomicUsize::new(0),
+        prompts: Mutex::new(Vec::new()),
+    };
+    let outcome = vet_candidate(
+        &restricted_pubmed_rescue_candidate(),
+        &VetCandidateDeps {
+            model_caller: &caller,
+            transport: transport.as_ref(),
+            skip_external_integrity_checks: false,
+            llm_paid_zero_retention: false,
+        },
+    )
+    .await?;
+    assert_eq!(outcome.license_tier, LicenseTier::OpenAccess);
+    assert_eq!(caller.calls.load(Ordering::SeqCst), 1);
     Ok(())
 }
