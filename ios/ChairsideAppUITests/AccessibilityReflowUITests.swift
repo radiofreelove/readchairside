@@ -19,7 +19,7 @@ final class AccessibilityReflowUITests: XCTestCase {
 
     /// Room left for the status bar when a scroll container starts at the very top of the window.
     private static let statusBarAllowance: CGFloat = 44
-    /// Extra distance so a revealed element clears the edge of the reading band.
+    /// Extra distance so a tall element's edge clears the edge of the reading band.
     private static let revealMargin: CGFloat = 16
     /// Drags shorter than this are swallowed by the scroll view's touch slop.
     private static let minimumDrag: CGFloat = 40
@@ -84,15 +84,13 @@ final class AccessibilityReflowUITests: XCTestCase {
     }
 
     /// How far the content must move up (positive) or down (negative) to bring `frame` into `band`.
-    /// Elements taller than the band only need to span its middle.
+    /// An element that fits but sits outside the band is aimed at the band's centre, which leaves the
+    /// most slack on both sides; elements taller than the band only need to span its middle.
     private func revealDelta(for frame: CGRect, in band: ClosedRange<CGFloat>) -> CGFloat {
         let height = band.upperBound - band.lowerBound
         if frame.height <= height {
-            if frame.maxY > band.upperBound {
-                return frame.maxY - band.upperBound + Self.revealMargin
-            }
-            if frame.minY < band.lowerBound {
-                return frame.minY - band.lowerBound - Self.revealMargin
+            if frame.maxY > band.upperBound || frame.minY < band.lowerBound {
+                return frame.midY - (band.lowerBound + height / 2)
             }
             return 0
         }
@@ -215,6 +213,10 @@ final class AccessibilityReflowUITests: XCTestCase {
         }
         var band: ClosedRange<CGFloat> = 0...0
         var frame = CGRect.zero
+        // Synthesised drags carry a little residual momentum, so precise drags request only part of
+        // the remaining distance, and the gain shrinks further whenever a drag overshoots.
+        var gain: CGFloat = 0.7
+        var previousDelta: CGFloat = 0
         for attempt in 0...maxDrags {
             band = visibleBand(in: app, container: container, avoiding: obstruction)
             frame = target.frame
@@ -225,10 +227,15 @@ final class AccessibilityReflowUITests: XCTestCase {
                 }
                 break
             }
+            if previousDelta != 0, (previousDelta > 0) != (delta > 0) {
+                gain = max(gain * 0.6, 0.25)
+            }
+            previousDelta = delta
             let far = abs(delta) > (band.upperBound - band.lowerBound) * 2.5
             let fling = far && (delta > 0 || !inSheet)
+            let requested = fling ? delta : delta * gain
             if attempt == maxDrags
-                || !drag(app, contentBy: delta, within: band, inSheet: inSheet, fling: fling, file: file, line: line) {
+                || !drag(app, contentBy: requested, within: band, inSheet: inSheet, fling: fling, file: file, line: line) {
                 break
             }
         }
